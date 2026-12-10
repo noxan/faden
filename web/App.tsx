@@ -18,11 +18,12 @@ function Nav() {
             <Fragment key={c.id}>
               <div
                 className={isOpen(m, c.id) ? "chat on" : "chat"}
-                style={{ paddingLeft: `${16 + depth * 16}px` }}
+                // One 18px step per level: a child's └ sits under its parent's ring, its ring under the name.
+                style={{ paddingLeft: `${16 + Math.max(0, depth - 1) * 18}px` }}
                 title={c.cwd}
                 onClick={() => open(m, c.id)}
               >
-                {depth ? "└ " : ""}
+                {depth > 0 && <span className="branch">└</span>}
                 <Dot state={!c.running ? "stopped" : c.busy ? "working" : "idle"} />
                 <span className="label" title={`${c.name}\n${c.cwd}`}>
                   {`${c.name || c.cwd.split("/").pop()} · ${c.harness} · ${c.id}${c.running || c.archived ? "" : " (stopped)"}`}
