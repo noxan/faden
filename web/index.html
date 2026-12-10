@@ -29,7 +29,14 @@
   .approval { border: 1px solid #e0b040; border-radius: 6px; padding: 6px 8px; margin: 4px 0; }
   .approval button { margin: 4px 4px 0 0; }
   .subagent { border: 1px solid #ddd; border-radius: 6px; padding: 6px 8px; margin: 4px 0; }
-  .subagent .dot { display: inline-block; }
+  .subagent .dot, #board .dot { display: inline-block; }
+  #board { flex-shrink: 0; max-height: 30vh; overflow: auto; border-bottom: 1px solid #ddd; }
+  #board summary { padding: 6px 12px; cursor: pointer; color: #666; }
+  #board table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+  #board th, #board td { padding: 2px 12px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #board th { font-weight: normal; color: #999; } #board th:nth-child(1) { width: 20%; } #board th:nth-child(3) { width: 70px; }
+  #board tr.archived { color: #999; }
+  button.text { border: 0; background: none; padding: 0; font: inherit; color: inherit; cursor: pointer; }
   .report { color: #666; margin: 4px 0; }
   .report summary { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
   .report[open] .first { display: none; }
