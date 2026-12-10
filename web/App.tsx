@@ -7,45 +7,54 @@ import { type Ev, PAGE, getVersion, isOpen, machines, open, s, send, subscribe }
 // Only components here, so Fast Refresh swaps edits in place and keeps their state.
 
 // Sidebar: each machine, then its chats as a tree (each chat under the chat that spawned it).
+// Archived chats get their own collapsed tree below.
 function Nav() {
   return (
     <div id="chats">
       {machines.map((m) => {
-        const ids = new Set(m.list.map((c) => c.id));
-        const row = (c: any, depth: number): React.ReactNode => (
-          <Fragment key={c.id}>
-            <div
-              className={isOpen(m, c.id) ? "chat on" : "chat"}
-              style={{ paddingLeft: `${16 + depth * 16}px` }}
-              title={c.cwd}
-              onClick={() => open(m, c.id)}
-            >
-              {depth ? "└ " : ""}
-              <Dot state={!c.running ? "stopped" : c.busy ? "working" : "idle"} />
-              {`${c.name || c.cwd.split("/").pop()} · ${c.harness} · ${c.id}${c.running ? "" : " (stopped)"}`}
-              {!c.busy && (
-                <button
-                  className="rm"
-                  aria-label={`remove ${c.name || c.id}`}
-                  title="remove"
-                  onClick={(ev) => {
-                    ev.stopPropagation();
-                    if (!confirm(`Remove ${c.name || c.id}? Its log is deleted.`)) return;
-                    if (isOpen(m, c.id)) s.current = null;
-                    send(m, { type: "remove", chat: c.id });
-                  }}
-                >
-                  ×
-                </button>
-              )}
-            </div>
-            {m.list.filter((k) => k.parent === c.id).map((k) => row(k, depth + 1))}
-          </Fragment>
-        );
+        const tree = (list: any[]) => {
+          const ids = new Set(list.map((c) => c.id));
+          const row = (c: any, depth: number): React.ReactNode => (
+            <Fragment key={c.id}>
+              <div
+                className={isOpen(m, c.id) ? "chat on" : "chat"}
+                style={{ paddingLeft: `${16 + depth * 16}px` }}
+                title={c.cwd}
+                onClick={() => open(m, c.id)}
+              >
+                {depth ? "└ " : ""}
+                <Dot state={!c.running ? "stopped" : c.busy ? "working" : "idle"} />
+                {`${c.name || c.cwd.split("/").pop()} · ${c.harness} · ${c.id}${c.running || c.archived ? "" : " (stopped)"}`}
+                {!c.busy && !c.archived && (
+                  <button
+                    className="rm"
+                    aria-label={`archive ${c.name || c.id}`}
+                    title="archive"
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      send(m, { type: "archive", chat: c.id });
+                    }}
+                  >
+                    ×
+                  </button>
+                )}
+              </div>
+              {list.filter((k) => k.parent === c.id).map((k) => row(k, depth + 1))}
+            </Fragment>
+          );
+          return list.filter((c) => !c.parent || !ids.has(c.parent)).map((c) => row(c, 0));
+        };
+        const archived = m.list.filter((c) => c.archived);
         return (
           <Fragment key={m.name}>
             <div className="machine">{m.up ? m.name : `${m.name} (offline)`}</div>
-            {m.list.filter((c) => !c.parent || !ids.has(c.parent)).map((c) => row(c, 0))}
+            {tree(m.list.filter((c) => !c.archived))}
+            {archived.length > 0 && (
+              <details>
+                <summary>{`Archived (${archived.length})`}</summary>
+                {tree(archived)}
+              </details>
+            )}
           </Fragment>
         );
       })}
