@@ -9,6 +9,10 @@ const firstLine = (t: string) => t.trim().split("\n")[0];
 
 export type Todo = { title: string; status: "open" | "running" | "waiting" | "done"; agent?: string; note?: string };
 
+// A click on a todo's status moves it on: open → running → waiting → done → open.
+const ORDER: Todo["status"][] = ["open", "running", "waiting", "done"];
+export const nextStatus = (s: Todo["status"]) => ORDER[(ORDER.indexOf(s) + 1) % ORDER.length];
+
 // The chat's todo list, each item linked to its sub-agent row when `agent` names one (by id, or
 // by name, preferring a live one: rows list archived last). `others` are the rows no item names.
 export function todoRows(todos: Todo[], rows: ReturnType<typeof board>, list: any[]) {

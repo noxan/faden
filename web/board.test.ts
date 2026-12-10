@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { board, todoRows } from "./board";
+import { board, nextStatus, todoRows } from "./board";
 
 test("rows: direct sub-agents, archived last, latest report wins, unknowns unset", () => {
   const list = [
@@ -40,4 +40,8 @@ test("todos link sub-agents by id or name; the rest stay listed", () => {
   const { items, others } = todoRows(todos, board([], list, "p"), list);
   expect(items.map((t) => t.sub?.id)).toEqual(["2", "3", undefined, "5"]);
   expect(others.map((r) => r.id)).toEqual(["4", "1"]);
+});
+
+test("a status click cycles through all four", () => {
+  expect([nextStatus("open"), nextStatus("running"), nextStatus("waiting"), nextStatus("done")]).toEqual(["running", "waiting", "done", "open"]);
 });

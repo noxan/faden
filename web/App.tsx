@@ -1,7 +1,7 @@
 import { FormEvent, Fragment, memo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { marked } from "marked";
 import DOMPurify from "dompurify";
-import { board, stateOf, type Todo, todoRows } from "./board";
+import { board, nextStatus, stateOf, type Todo, todoRows } from "./board";
 import { group } from "./group";
 import { type Ev, PAGE, editOutbox, getVersion, isOpen, machines, open, outbox, post, restore, s, send, subscribe } from "./store";
 
@@ -269,12 +269,41 @@ function showReport(from: string) {
 }
 
 // The open chat's todo list and sub-agents, pinned above the log.
+// One-line text input: Enter or leaving it saves, Escape cancels.
+function TextInput(p: { value: string; placeholder?: string; save: (t: string) => void; close?: () => void }) {
+  const { value, save, close } = p;
+  const done = (el: HTMLInputElement, keep: boolean) => {
+    const t = el.value.trim();
+    if (keep && t && t !== value) save(t);
+    el.value = value;
+    el.blur();
+    close?.();
+  };
+  return (
+    <input
+      defaultValue={value}
+      placeholder={p.placeholder}
+      autoFocus={!!value}
+      onBlur={(e) => done(e.currentTarget, true)}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") done(e.currentTarget, true);
+        if (e.key === "Escape") done(e.currentTarget, false);
+      }}
+    />
+  );
+}
+
 function Board() {
   const [shown, setShown] = useState(localStorage.getItem("faden.board") === "open");
+  const [editing, setEditing] = useState<string | null>(null); // the title being renamed
   if (!s.current) return null;
   const { m, id } = s.current;
   const rows = board(m.chats[id]?.evs ?? [], m.list, id);
-  const todos: Todo[] = m.list.find((c) => c.id === id)?.todos ?? [];
+  const chat = m.list.find((c) => c.id === id);
+  const todos: Todo[] = chat?.todos ?? [];
+  // Items are named by title, so an edit lands right even if the agent rewrote the list meanwhile.
+  const edit = (op: object) => send(m, { type: "edit_todo", chat: id, op });
+  const editable = stateOf(chat ?? {}) !== "archived" && chat?.running && !chat.watch;
   if (!rows.length && !todos.length) return null;
   const { items, others } = todoRows(todos, rows, m.list);
   const open = todos.filter((t) => t.status !== "done").length;
@@ -306,17 +335,31 @@ function Board() {
             <tr key={i} className={t.status === "done" ? "done" : undefined}>
               <td>{i + 1}</td>
               <td title={t.note ? `${t.title}\n${t.note}` : t.title}>
-                {t.title}
+                {editing === t.title ? (
+                  <TextInput value={t.title} close={() => setEditing(null)} save={(to) => edit({ kind: "rename", title: t.title, to })} />
+                ) : (
+                  <button className="text" disabled={!editable} onClick={() => setEditing(t.title)}>{t.title}</button>
+                )}
                 {t.note && <span className="note">{` · ${t.note}`}</span>}
               </td>
               <td>{t.sub ? name(t.sub.id) : (t.agent ?? "—")}</td>
               <td>
-                <Icon s={t.status} />
-                {t.status}
+                <button className="text" disabled={!editable} title="Click for the next status" onClick={() => edit({ kind: "status", title: t.title, to: nextStatus(t.status) })}>
+                  <Icon s={t.status} />
+                  {t.status}
+                </button>
+                {editable && <button className="text del" title="Delete" onClick={() => edit({ kind: "delete", title: t.title })}> ×</button>}
                 {t.sub?.attention && <button className="text" onClick={() => showReport(t.sub!.id)}><b> · needs you</b></button>}
               </td>
             </tr>
           ))}
+          {editable && (
+            <tr className="add">
+              <td />
+              <td><TextInput value="" placeholder="+ add a todo" save={(title) => edit({ kind: "add", title })} /></td>
+              <td /><td />
+            </tr>
+          )}
           {others.map((r) => (
             <tr key={r.id} className={r.state === "archived" ? "archived" : undefined}>
               <td />
