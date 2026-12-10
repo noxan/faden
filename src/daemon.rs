@@ -135,6 +135,10 @@ pub struct Settings {
     /// Iroh relay URL, e.g. "https://relay.example.com" (no trailing dot: WebKit rejects it).
     /// Unset: n0's public relays, which n0 calls "for development and testing".
     pub relay: Option<String>,
+    /// Serve the API over Iroh too. Off by default: with n0's public relays, the token alone
+    /// would guard shell-level access from anywhere.
+    // ponytail: opt-in until the self-hosted relay and device keys exist.
+    pub iroh: bool,
 }
 
 impl Default for Settings {
@@ -144,6 +148,7 @@ impl Default for Settings {
             max_depth: 2,
             allowed_origins: vec![],
             relay: None,
+            iroh: false,
         }
     }
 }
@@ -177,13 +182,15 @@ pub async fn serve(port: u16, replace: bool, detached: bool) -> anyhow::Result<(
     let listener = bind(port, replace).await?;
     // After binding: the old daemon, holding the same Iroh key, is gone. No `/mcp` remotely.
     #[cfg(feature = "iroh")]
-    crate::remote::listen(
-        port,
-        daemon.settings.relay.clone(),
-        Router::new()
-            .route("/", get(upgrade))
-            .with_state(daemon.clone()),
-    );
+    if daemon.settings.iroh {
+        crate::remote::listen(
+            port,
+            daemon.settings.relay.clone(),
+            Router::new()
+                .route("/", get(upgrade))
+                .with_state(daemon.clone()),
+        );
+    }
     // Old harness credentials: dead with the old daemon, rewritten for every chat started.
     let _ = std::fs::remove_dir_all(state_dir(port).join("mcp"));
     for sub in ["events", "queue", "mcp"] {
