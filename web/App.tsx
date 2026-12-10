@@ -630,6 +630,15 @@ function Compose() {
             Continue here
           </button>
         )}
+        {info.running && !info.conductor && (
+          <button
+            className="secondary"
+            disabled={!m.up}
+            onClick={() => confirm("End claude in its terminal and continue this session here?") && restore(m, id, "take_over", true)}
+          >
+            Take over now
+          </button>
+        )}
       </div>
     );
   }

@@ -370,7 +370,18 @@ async fn connection(mut socket: WebSocket, d: Daemon) {
                                 _ => None,
                             };
                             let is_hold = matches!(msg, ClientMsg::Hold { .. });
-                            let reply = handle(&d, msg, &out);
+                            // Ending a terminal takes seconds. Waiting here makes this client's
+                            // next message (its subscribe to the taken-over chat) come after.
+                            let ended = match &msg {
+                                ClientMsg::TakeOver { chat, force: true } => {
+                                    end_terminal(&d, chat).await
+                                }
+                                _ => Ok(()),
+                            };
+                            let reply = match ended {
+                                Ok(()) => handle(&d, msg, &out),
+                                Err(e) => Some(error(e)),
+                            };
                             // What this connection still holds, to let go of when it ends.
                             if let Some(k) = key {
                                 if is_hold && reply.is_none() {
@@ -519,7 +530,8 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
             .map(error),
         ClientMsg::Archive { chat } => Some(archive(d, &chat).map_or_else(error, |_| list(d))),
         ClientMsg::Unarchive { chat } => unarchive(d, &chat).err().map(error),
-        ClientMsg::TakeOver { chat } => take_over(d, &chat).err().map(error),
+        // `force` was handled in `connection`, before this.
+        ClientMsg::TakeOver { chat, .. } => take_over(d, &chat).err().map(error),
         ClientMsg::Reveal { chat } => {
             let info = d.chats.lock().unwrap().get(&chat).map(|c| c.info.clone());
             match info {
@@ -1572,6 +1584,57 @@ fn archive(d: &Daemon, chat: &str) -> Result<(), String> {
 
 /// Start the chat afresh from its saved log; subscribers of the old entry must subscribe again.
 /// Only once its terminal has closed: two harnesses on one session would trample each other.
+/// End the terminal `claude` of a mirrored session and wait until its mirror stops, so the chat
+/// can be taken over. A closed terminal is fine; Conductor sessions are refused.
+async fn end_terminal(d: &Daemon, chat: &str) -> Result<(), String> {
+    let info = d.chats.lock().unwrap().get(chat).map(|c| c.info.clone());
+    let info = info.ok_or(format!("no chat {chat}"))?;
+    if !info.watch || !info.running {
+        return Ok(());
+    }
+    if info.conductor {
+        return Err(format!(
+            "chat {chat} is still open in Conductor; close it there first"
+        ));
+    }
+    let session = info.session.unwrap_or_default();
+    let pid = tokio::task::spawn_blocking(move || {
+        claude::terminals()
+            .into_iter()
+            .find(|t| t.session == session)
+            .map(|t| t.pid)
+    })
+    .await
+    .ok()
+    .flatten();
+    if let Some(pid) = pid {
+        // SIGTERM: claude saves its transcript and exits; the terminal itself stays open.
+        let ok = std::process::Command::new("kill")
+            .arg(pid.to_string())
+            .status()
+            .is_ok_and(|s| s.success());
+        if !ok {
+            return Err(format!("cannot end claude (pid {pid}) in its terminal"));
+        }
+    }
+    // `discover` sees the process gone within a scan and stops the mirror.
+    for _ in 0..50 {
+        if !d
+            .chats
+            .lock()
+            .unwrap()
+            .get(chat)
+            .is_some_and(|c| c.info.running)
+        {
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    Err(format!(
+        "chat {chat}: its terminal did not close within 10s"
+    ))
+}
+
 fn take_over(d: &Daemon, chat: &str) -> Result<(), String> {
     let mut info = {
         let chats = d.chats.lock().unwrap();
@@ -2109,6 +2172,42 @@ mod tests {
                 .contains("close it there first")
         );
         assert!(take_over(&d, "nope").is_err());
+    }
+
+    #[tokio::test]
+    async fn end_terminal_refuses_conductor() {
+        let d = Daemon {
+            chats: Default::default(),
+            tree: Default::default(),
+            token: Default::default(),
+            settings: Default::default(),
+            port: 0,
+            changed: broadcast::channel(1).0,
+        };
+        let mut mirror = info("c", None, true);
+        (mirror.watch, mirror.conductor) = (true, true);
+        d.chats.lock().unwrap().insert(
+            "c".into(),
+            Chat {
+                info: mirror,
+                log: vec![],
+                live: broadcast::channel(1).0,
+                wake: Default::default(),
+                gate: Gate::default(),
+                queue: Queue::default(),
+                approvals: HashMap::new(),
+                token: String::new(),
+            },
+        );
+        assert!(
+            end_terminal(&d, "c")
+                .await
+                .unwrap_err()
+                .contains("Conductor")
+        );
+        d.chats.lock().unwrap().get_mut("c").unwrap().info.running = false;
+        assert_eq!(end_terminal(&d, "c").await, Ok(())); // already closed: nothing to end
+        assert!(end_terminal(&d, "nope").await.is_err());
     }
 
     #[tokio::test]

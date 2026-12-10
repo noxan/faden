@@ -86,8 +86,9 @@ export function editOutbox(id: string, change: { held: boolean; text?: string } 
 }
 
 // Start an archived chat again; its entry is new on the daemon, so subscribe afresh.
-export function restore(m: Machine, id: string, type: "unarchive" | "take_over" = "unarchive") {
-  send(m, { type, chat: id });
+// `force`: take over even while the terminal still runs, ending its claude first.
+export function restore(m: Machine, id: string, type: "unarchive" | "take_over" = "unarchive", force = false) {
+  send(m, { type, chat: id, force });
   delete m.chats[id];
   open(m, id);
 }

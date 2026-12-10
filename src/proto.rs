@@ -194,6 +194,9 @@ pub enum ClientMsg {
     /// Turn a mirror whose terminal has closed into a chat faden runs, resuming its session.
     TakeOver {
         chat: String,
+        /// End the terminal's `claude` first, if it still runs (not for Conductor).
+        #[serde(default)]
+        force: bool,
     },
     /// A human edits the chat's todo list; the agent gets a note with its next message.
     EditTodo {
