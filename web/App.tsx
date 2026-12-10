@@ -335,9 +335,35 @@ function Board() {
   );
 }
 
+// shortcut: the clock starts when this tab first sees the turn busy (events carry no time); add busy_since to ChatInfo if reloads mid-turn matter.
+const busySince = new Map<string, number>();
+const GLYPHS = "·✢✳✶✻✽";
+
+// "✢ Working… (21s · ↓ 54 tokens)" while the open chat's turn runs.
+// Tokens are estimated at 4 chars each from the turn's text and tool inputs; exact usage only arrives at turn end.
+function Working({ evs }: { evs: Ev[] }) {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 250);
+    return () => clearInterval(t);
+  }, []);
+  const start = evs.findLastIndex((e) => e.type === "user");
+  const turn = evs[start]?.id ?? "";
+  if (!busySince.has(turn)) busySince.set(turn, now);
+  const secs = Math.floor((now - busySince.get(turn)!) / 1000);
+  const chars = evs.slice(start + 1).reduce((n, e) =>
+    n + (e.type === "text" ? e.text.length : e.type === "tool_started" ? JSON.stringify(e.input).length : 0), 0);
+  return (
+    <div className="working" aria-live="off">
+      {`${GLYPHS[Math.floor(now / 250) % GLYPHS.length]} Working… (${secs}s · ↓ ${Math.round(chars / 4)} tokens)`}
+    </div>
+  );
+}
+
 function Log() {
   const ref = useRef<HTMLDivElement>(null);
   const c = s.current && s.current.m.chats[s.current.id];
+  const busy = c && s.current!.m.list.find((x) => x.id === s.current!.id)?.busy;
   // Queued messages wait at the bottom until their turn starts (their User event arrives).
   // The latest text of each queued message that hasn't started and wasn't deleted.
   const queued = new Map<string, Ev>();
@@ -369,6 +395,7 @@ function Log() {
         group(c.evs, c.first!).map((it) =>
           it.tools ? <Tools key={it.key} evs={it.evs} /> : <Event key={it.key} e={it.evs[0]} allowed={outcomes.get(it.evs[0].id)} offline={!s.current!.m.up} />,
         )}
+      {busy && <Working evs={c!.evs} />}
       {[...queued.values()].map((e) => {
         if (e.from) return <Report key={e.id} e={e} pending />;
         const { m, id: chat } = s.current!;
