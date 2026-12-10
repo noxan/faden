@@ -125,15 +125,21 @@ fn tools() -> Value {
 async fn approve(d: &Daemon, chat: &str, args: &Value) -> Value {
     let tool = args["tool_name"].as_str().unwrap_or_default().to_string();
     let input = args["input"].clone();
-    let allow = request_approval(d, chat, tool, input.clone()).await;
-    json!({"content": [{"type": "text", "text": decision(allow, input).to_string()}]})
+    let answer = request_approval(d, chat, tool, input.clone()).await;
+    json!({"content": [{"type": "text", "text": decision(answer, input).to_string()}]})
 }
 
 /// The answer shape Claude Code expects from a permission prompt tool.
-fn decision(allow: bool, input: Value) -> Value {
-    match allow {
-        true => json!({"behavior": "allow", "updatedInput": input}),
-        false => {
+/// An AskUserQuestion gets the human's picks as `answers` in its input.
+fn decision(answer: Option<Value>, mut input: Value) -> Value {
+    match answer {
+        Some(a) => {
+            if a.is_object() {
+                input["answers"] = a;
+            }
+            json!({"behavior": "allow", "updatedInput": input})
+        }
+        None => {
             json!({"behavior": "deny", "message": "denied in Faden (by the user, or unanswered for 10 minutes)"})
         }
     }
@@ -176,9 +182,12 @@ mod tests {
     fn permission_decisions() {
         let input = json!({"command": "ls"});
         assert_eq!(
-            decision(true, input.clone()),
+            decision(Some(Value::Null), input.clone()),
             json!({"behavior": "allow", "updatedInput": {"command": "ls"}})
         );
-        assert_eq!(decision(false, input)["behavior"], "deny");
+        assert_eq!(decision(None, input)["behavior"], "deny");
+        let ask = json!({"questions": []});
+        let picks = json!({"Which?": "A"});
+        assert_eq!(decision(Some(picks.clone()), ask)["updatedInput"]["answers"], picks);
     }
 }

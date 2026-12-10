@@ -2,6 +2,7 @@
 
 use crate::event::{Event, Todo};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, clap::ValueEnum)]
@@ -132,6 +133,9 @@ pub enum ClientMsg {
         chat: String,
         id: String,
         allow: bool,
+        /// AskUserQuestion picks, `{question text: label}`; labels comma-joined for multi-select.
+        #[serde(default)]
+        answers: Value,
     },
     /// Stop every harness and exit at once; the next daemon resumes the chats.
     Shutdown,

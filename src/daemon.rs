@@ -54,7 +54,7 @@ struct Chat {
     gate: Gate,
     queue: Queue,
     /// Approvals waiting for a human, by approval id.
-    approvals: HashMap<String, oneshot::Sender<bool>>,
+    approvals: HashMap<String, oneshot::Sender<Option<Value>>>,
     /// The harness's MCP credential: this chat's tools only, never the human token.
     token: String,
 }
@@ -442,7 +442,9 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
                 events: c.log[start..end].to_vec(),
             })
         }
-        ClientMsg::Approve { chat, id, allow } => approve(d, &chat, &id, allow).err().map(error),
+        ClientMsg::Approve { chat, id, allow, answers } => {
+            approve(d, &chat, &id, allow.then_some(answers)).err().map(error)
+        }
         ClientMsg::Shutdown => {
             let d = d.clone();
             std::thread::spawn(|| shutdown(d));
@@ -728,7 +730,7 @@ fn start(d: &Daemon, info: ChatInfo, check: bool) -> Result<ChatInfo, String> {
             let (d, id) = (d.clone(), id.clone());
             move |tool, input| {
                 let (d, id) = (d.clone(), id.clone());
-                async move { request_approval(&d, &id, tool, input).await }
+                async move { request_approval(&d, &id, tool, input).await.is_some() }
             }
         };
         let emit = |ev| record(&d, &id, ev);
@@ -1088,12 +1090,13 @@ pub fn set_todos(d: &Daemon, chat: &str, items: Value) -> Result<String, String>
 }
 
 /// Show an approval card in `chat` and wait for the human's answer. No answer means deny.
-pub async fn request_approval(d: &Daemon, chat: &str, tool: String, input: Value) -> bool {
+/// `Some(answers)` is an allow; answers are the picks for an AskUserQuestion, else null.
+pub async fn request_approval(d: &Daemon, chat: &str, tool: String, input: Value) -> Option<Value> {
     let id = random_hex(8);
     let (tx, rx) = oneshot::channel();
     match d.chats.lock().unwrap().get_mut(chat) {
         Some(c) => c.approvals.insert(id.clone(), tx),
-        None => return false,
+        None => return None,
     };
     // Also resolves the card if this future is dropped: the harness gave up on the call.
     let mut pending = Pending {
@@ -1103,8 +1106,9 @@ pub async fn request_approval(d: &Daemon, chat: &str, tool: String, input: Value
         allow: false,
     };
     record(d, chat, Event::ApprovalRequested { id, tool, input });
+    let mut answer = None;
     match tokio::time::timeout(APPROVAL_TIMEOUT, rx).await {
-        Ok(answer) => pending.allow = answer.unwrap_or(false),
+        Ok(a) => answer = a.ok().flatten(),
         Err(_) => record(
             d,
             chat,
@@ -1113,7 +1117,8 @@ pub async fn request_approval(d: &Daemon, chat: &str, tool: String, input: Value
             },
         ),
     }
-    pending.allow
+    pending.allow = answer.is_some();
+    answer
 }
 
 struct Pending<'a> {
@@ -1134,11 +1139,11 @@ impl Drop for Pending<'_> {
 }
 
 /// Answer one pending approval; each id can be answered once.
-fn approve(d: &Daemon, chat: &str, id: &str, allow: bool) -> Result<(), String> {
+fn approve(d: &Daemon, chat: &str, id: &str, answer: Option<Value>) -> Result<(), String> {
     let mut chats = d.chats.lock().unwrap();
     let c = chats.get_mut(chat).ok_or(format!("no chat {chat}"))?;
     let tx = c.approvals.remove(id);
-    tx.and_then(|tx| tx.send(allow).ok())
+    tx.and_then(|tx| tx.send(answer).ok())
         .ok_or(format!("no pending approval {id} (already answered?)"))
 }
 
@@ -1880,13 +1885,13 @@ mod tests {
                 panic!("expected a request");
             };
             assert!(d.chats.lock().unwrap()["a"].info.waiting);
-            assert_eq!(approve(&d, "a", &id, true), Ok(()));
-            assert!(approve(&d, "a", &id, false).is_err()); // already answered
-            assert!(approve(&d, "a", "nope", true).is_err());
+            assert_eq!(approve(&d, "a", &id, Some(Value::Null)), Ok(()));
+            assert!(approve(&d, "a", &id, None).is_err()); // already answered
+            assert!(approve(&d, "a", "nope", Some(Value::Null)).is_err());
         };
         let ask = request_approval(&d, "a", "Bash".into(), Value::Null);
         let (allowed, ()) = tokio::join!(ask, human);
-        assert!(allowed);
+        assert!(allowed.is_some());
         assert!(!d.chats.lock().unwrap()["a"].info.waiting);
         let log = &d.chats.lock().unwrap()["a"].log;
         assert!(matches!(
