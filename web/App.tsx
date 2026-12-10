@@ -28,6 +28,7 @@ function Nav() {
                 {!c.busy && !c.archived && (
                   <button
                     className="rm"
+                    disabled={!m.up}
                     aria-label={`archive ${c.name || c.id}`}
                     title="archive"
                     onClick={(ev) => {
@@ -68,7 +69,7 @@ function Dot({ state }: { state: string }) {
 }
 
 // The whole input, never cut off: the human must see what they allow.
-function Approval({ e, allowed }: { e: Ev; allowed?: boolean }) {
+function Approval({ e, allowed, offline }: { e: Ev; allowed?: boolean; offline?: boolean }) {
   const answer = (allow: boolean) => send(s.current!.m, { type: "approve", chat: s.current!.id, id: e.id, allow });
   return (
     <div className="approval">
@@ -76,8 +77,8 @@ function Approval({ e, allowed }: { e: Ev; allowed?: boolean }) {
       <div>
         {allowed === undefined ? (
           <>
-            <button onClick={() => answer(true)}>Allow</button>
-            <button onClick={() => answer(false)}>Deny</button>
+            <button disabled={offline} onClick={() => answer(true)}>Allow</button>
+            <button disabled={offline} onClick={() => answer(false)}>Deny</button>
           </>
         ) : allowed ? "✓ Allowed" : "✗ Denied"}
       </div>
@@ -86,9 +87,9 @@ function Approval({ e, allowed }: { e: Ev; allowed?: boolean }) {
 }
 
 // memo: events never change, so markdown is parsed and sanitized once per event, not per rerender.
-const Event = memo(function Event({ e, allowed }: { e: Ev; allowed?: boolean }) {
+const Event = memo(function Event({ e, allowed, offline }: { e: Ev; allowed?: boolean; offline?: boolean }) {
   switch (e.type) {
-    case "approval_requested": return <Approval e={e} allowed={allowed} />;
+    case "approval_requested": return <Approval e={e} allowed={allowed} offline={offline} />;
     case "user": return <div className="user">{e.text}</div>;
     // Agent output is untrusted: markdown only through DOMPurify, everything else as plain text.
     case "text":
@@ -133,7 +134,7 @@ function Log() {
   );
   return (
     <div id="log" ref={ref}>
-      {c && c.first !== null && c.first > 1 && (
+      {c && c.first !== null && c.first > 1 && s.current!.m.up && (
         <div
           id="more"
           onClick={() => send(s.current!.m, { type: "history", chat: s.current!.id, before_seq: c.first, limit: PAGE })}
@@ -143,7 +144,7 @@ function Log() {
       )}
       {c &&
         group(c.evs, c.first!).map((it) =>
-          it.tools ? <Tools key={it.key} evs={it.evs} /> : <Event key={it.key} e={it.evs[0]} allowed={outcomes.get(it.evs[0].id)} />,
+          it.tools ? <Tools key={it.key} evs={it.evs} /> : <Event key={it.key} e={it.evs[0]} allowed={outcomes.get(it.evs[0].id)} offline={!s.current!.m.up} />,
         )}
       {pending.map((e) => <div key={e.id} className="user pending" title="queued">{e.text}</div>)}
       {s.notes.map((n, i) => <div key={`n${i}`} className={n.cls}>{n.text}</div>)}
@@ -178,7 +179,7 @@ function NewChat() {
       </select>
       <input placeholder="name (optional)" value={name} onChange={(e) => setName(e.target.value)} />
       <input placeholder="/absolute/folder" required value={cwd} onChange={(e) => setCwd(e.target.value)} />
-      <button>New chat</button>
+      <button disabled={!machines[machine].up}>New chat</button>
     </form>
   );
 }
@@ -188,13 +189,13 @@ function Compose() {
   sessionStorage.setItem("faden.draft", text); // a reload keeps the unsent message
   const submit = (ev: FormEvent) => {
     ev.preventDefault();
-    if (!s.current || !text) return;
+    if (!s.current?.m.up || !text) return; // offline: keep the draft until the daemon is back
     send(s.current.m, { type: "send", chat: s.current.id, id: crypto.randomUUID(), text });
     setText("");
   };
   return (
     <form onSubmit={submit}>
-      <input placeholder="Message" autoFocus value={text} onChange={(e) => setText(e.target.value)} />
+      <input placeholder={s.current && !s.current.m.up ? `${s.current.m.name} is offline` : "Message"} autoFocus value={text} onChange={(e) => setText(e.target.value)} />
     </form>
   );
 }
