@@ -105,6 +105,7 @@ pub struct Terminal {
     pub session: String,
     pub cwd: PathBuf,
     pub name: String,
+    pub pid: u32,
 }
 
 /// The sessions open in a terminal here, from `~/.claude/sessions/<pid>.json`.
@@ -125,8 +126,9 @@ pub fn terminals() -> Vec<Terminal> {
                 return None;
             }
             // A crashed process leaves its file behind.
+            let pid = v["pid"].as_u64()? as u32;
             let alive = std::process::Command::new("kill")
-                .args(["-0", &v["pid"].as_u64()?.to_string()])
+                .args(["-0", &pid.to_string()])
                 .stderr(Stdio::null())
                 .status()
                 .is_ok_and(|s| s.success());
@@ -134,9 +136,67 @@ pub fn terminals() -> Vec<Terminal> {
                 session: str_of(&v["sessionId"]),
                 cwd: PathBuf::from(str_of(&v["cwd"])),
                 name: str_of(&v["name"]),
+                pid,
             })
         })
         .collect()
+}
+
+/// Bring the terminal running `session` to the front, or reopen the session in a new terminal
+/// window when none runs it. On the daemon's machine, so it is the human's screen there.
+// shortcut: Ghostty is the only terminal focused by tab or opened anew; others only come to the
+// front. Add Terminal.app/iTerm2 (both script tabs by tty) when someone uses them.
+pub fn reveal(session: &str, cwd: &Path) -> anyhow::Result<()> {
+    check_session_id(session)?;
+    let run = |cmd: &str, args: &[&str]| -> anyhow::Result<String> {
+        let out = std::process::Command::new(cmd).args(args).output()?;
+        if !out.status.success() {
+            bail!("{cmd}: {}", String::from_utf8_lossy(&out.stderr).trim());
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let ghostty = Path::new("/Applications/Ghostty.app");
+    let Some(t) = terminals().into_iter().find(|t| t.session == session) else {
+        if !ghostty.is_dir() {
+            bail!("no terminal runs this session, and Ghostty isn't installed to reopen it");
+        }
+        // Through the login shell, which knows where `claude` is; the id is checked above.
+        let shell = std::env::var("SHELL").unwrap_or("/bin/zsh".into());
+        let dir = format!("--working-directory={}", cwd.display());
+        let resume = format!("claude --resume {session}");
+        run(
+            "open",
+            &[
+                "-na",
+                "Ghostty.app",
+                "--args",
+                &dir,
+                "-e",
+                &shell,
+                "-lc",
+                &resume,
+            ],
+        )?;
+        return Ok(());
+    };
+    let tty = run("ps", &["-o", "tty=", "-p", &t.pid.to_string()])?;
+    let focus = format!(
+        "tell application \"Ghostty\" to focus (first terminal whose tty is \"/dev/{tty}\")"
+    );
+    if ghostty.is_dir() && run("osascript", &["-e", &focus]).is_ok() {
+        return Ok(());
+    }
+    // Some other terminal: bring the app that owns the process to the front.
+    let mut pid = t.pid.to_string();
+    while pid != "1" && !pid.is_empty() {
+        let path = run("ps", &["-o", "comm=", "-p", &pid])?;
+        if let Some(i) = path.find(".app/") {
+            run("open", &["-a", &path[..i + 4]])?;
+            return Ok(());
+        }
+        pid = run("ps", &["-o", "ppid=", "-p", &pid])?;
+    }
+    bail!("cannot find the terminal running this session")
 }
 
 /// Follow a session another Claude process runs (e.g. in a terminal), read-only, by tailing its
