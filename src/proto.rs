@@ -33,7 +33,7 @@ pub struct ChatInfo {
 }
 
 /// One human message waiting for its turn.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Turn {
     pub id: String,
     pub text: String,
@@ -75,7 +75,7 @@ pub enum ClientMsg {
         id: String,
         allow: bool,
     },
-    /// Exit once no turn is running; new messages are refused meanwhile.
+    /// Stop every harness and exit at once; the next daemon resumes the chats.
     Shutdown,
     /// Queue a message; turns run one at a time in order.
     Send {

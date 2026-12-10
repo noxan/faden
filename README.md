@@ -3,7 +3,7 @@
 Run coding agents (Claude Code, Codex) on your machines, together.
 
     cargo run -- serve                      # daemon, ws://127.0.0.1:7777
-    cargo build && target/debug/faden serve --replace &  # restart on a new build; chats resume, pages reconnect
+    cargo build && target/debug/faden serve --replace &  # restart on a new build, even mid-turn; chats resume, pages reconnect
     cargo run -- new claude fix-login --cwd ~/code/x  # prints a chat id
     cargo run -- send <chat> "hello"
     cargo run -- watch <chat>

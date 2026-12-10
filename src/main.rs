@@ -24,7 +24,7 @@ struct Cli {
 enum Cmd {
     /// Run the daemon: owns agent processes; clients connect over a local WebSocket.
     Serve {
-        /// Take over from a running daemon once its turns finish; its chats resume here.
+        /// Take over from a running daemon now; its chats, interrupted turns included, resume here.
         #[arg(long)]
         replace: bool,
     },

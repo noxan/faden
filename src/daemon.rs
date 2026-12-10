@@ -11,11 +11,11 @@ use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::{get, post};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -25,18 +25,32 @@ pub const PORT: u16 = 7777;
 /// An unanswered approval counts as denied after this.
 const APPROVAL_TIMEOUT: Duration = Duration::from_secs(600);
 
+/// Queued messages a chat may hold.
+const QUEUE: usize = 32;
+
+/// Sent to a chat whose turn a restart cut off.
+const RESUME: &str = "[faden]: The daemon restarted during your last turn, so any running tool \
+    call was interrupted. Check its state, then continue.";
+
+/// What a chat still has to deliver; on disk so a restart loses none of it.
+#[derive(Default, Serialize, Deserialize)]
+struct Queue {
+    /// Messages whose turn hasn't started (no `User` event yet), oldest first.
+    turns: Vec<Turn>,
+    /// Non-waking sub-agent notes, prepended to this chat's next message.
+    notes: Vec<String>,
+}
+
 struct Chat {
     info: ChatInfo,
     /// Every event, in order; an event's `seq` is its index + 1.
-    // ponytail: in memory; after a restart a chat reloads it from the harness's transcript.
-    // Persist the log itself if that isn't enough.
+    // ponytail: whole log in memory and on disk, never rotated; do that when it gets big.
     log: Vec<Event>,
     /// Live fan-out to subscribers, as `(seq, event)`.
     live: broadcast::Sender<(u64, Event)>,
     /// Messages waiting for their turn; the runner takes them one at a time.
     inbox: mpsc::Sender<Turn>,
-    /// Non-waking sub-agent notes, prepended to this chat's next message.
-    notes: Vec<String>,
+    queue: Queue,
     /// Approvals waiting for a human, by approval id.
     approvals: HashMap<String, oneshot::Sender<bool>>,
 }
@@ -47,8 +61,6 @@ pub struct Daemon {
     pub token: Arc<String>,
     settings: Arc<Settings>,
     port: u16,
-    /// Set by `Shutdown`: refuse new turns, exit when idle.
-    draining: Arc<std::sync::atomic::AtomicBool>,
     /// Pinged when the chat list changes; every connection then pushes the new list.
     changed: broadcast::Sender<()>,
 }
@@ -88,7 +100,6 @@ pub async fn serve(port: u16, replace: bool) -> anyhow::Result<()> {
         token: Arc::new(load_or_create_token()?),
         settings: Arc::new(load_settings()?),
         port,
-        draining: Default::default(),
         changed: broadcast::channel(16).0,
     };
     let app = Router::new()
@@ -96,6 +107,12 @@ pub async fn serve(port: u16, replace: bool) -> anyhow::Result<()> {
         .route("/mcp/{chat}", post(crate::mcp::handle))
         .with_state(daemon.clone());
     let listener = bind(port, replace).await?;
+    for sub in ["events", "queue"] {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700) // transcripts: only this user may read them
+            .create(state_dir(port).join(sub))?;
+    }
     restore(&daemon)?; // after binding: a second daemon must not start the same agents
     eprintln!("faden: listening on ws://127.0.0.1:{port}");
     axum::serve(listener, app).await?;
@@ -111,7 +128,7 @@ async fn bind(port: u16, replace: bool) -> anyhow::Result<tokio::net::TcpListene
             Err(e) if replace && e.kind() == std::io::ErrorKind::AddrInUse => {
                 if !asked {
                     crate::client::shutdown(port).await?;
-                    eprintln!("faden: waiting for the running daemon to finish its turns…");
+                    eprintln!("faden: waiting for the running daemon to exit…");
                     asked = true;
                 }
                 tokio::time::sleep(Duration::from_millis(300)).await;
@@ -125,19 +142,18 @@ async fn bind(port: u16, replace: bool) -> anyhow::Result<tokio::net::TcpListene
     }
 }
 
-/// Exit once every chat is idle with an empty queue. Harnesses exit when our pipes close.
-async fn drain(d: Daemon) {
-    d.draining.store(true, std::sync::atomic::Ordering::SeqCst);
-    loop {
-        let idle = d.chats.lock().unwrap().values().all(|c| {
-            !c.info.busy && c.approvals.is_empty() && c.inbox.capacity() == c.inbox.max_capacity()
-        });
-        if idle {
-            eprintln!("faden: idle, exiting for the new daemon");
-            std::process::exit(0);
-        }
-        tokio::time::sleep(Duration::from_millis(300)).await;
-    }
+/// Stop every harness, then exit. The log and queue are already on disk.
+fn shutdown(d: Daemon) {
+    let _chats = d.chats.lock().unwrap(); // held until exit: the dying harnesses record nothing
+    // SIGTERM, not kill: a harness then stops its running tools too. Left alone, it would
+    // finish its turn beside the resumed one.
+    let _ = std::process::Command::new("pkill")
+        .args(["-TERM", "-P", &std::process::id().to_string()])
+        .status();
+    // ponytail: fixed grace period; poll the children if a harness needs longer.
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    eprintln!("faden: exiting for the new daemon");
+    std::process::exit(0);
 }
 
 #[derive(Deserialize)]
@@ -278,7 +294,8 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
         }
         ClientMsg::Approve { chat, id, allow } => approve(d, &chat, &id, allow).err().map(error),
         ClientMsg::Shutdown => {
-            tokio::spawn(drain(d.clone()));
+            let d = d.clone();
+            std::thread::spawn(|| shutdown(d));
             None
         }
         ClientMsg::Send { chat, id, text } => enqueue(d, &chat, id, text).err().map(error),
@@ -370,7 +387,8 @@ fn create(
     start(d, info, true)
 }
 
-/// Start a chat's harness. `check` applies the sub-agent limits (skipped when restoring).
+/// Start a chat's harness. `check` marks a new chat: the sub-agent limits apply and it joins
+/// the saved list (a restored chat is already on it).
 fn start(d: &Daemon, info: ChatInfo, check: bool) -> Result<ChatInfo, String> {
     let ChatInfo {
         id,
@@ -382,27 +400,82 @@ fn start(d: &Daemon, info: ChatInfo, check: bool) -> Result<ChatInfo, String> {
         parent,
         ..
     } = info.clone();
-    // A resumed chat starts with the session's past turns.
-    let log = match &session {
-        Some(s) => match harness {
-            Harness::Claude => claude::history(s),
-            Harness::Codex => codex::history(s),
+    let events = events_path(d.port, &id);
+    let mut log = load_log(&events).unwrap_or_else(|| {
+        // No log yet: a resumed chat starts with the session's past turns.
+        let mut log = match &session {
+            Some(s) => match harness {
+                Harness::Claude => claude::history(s),
+                Harness::Codex => codex::history(s),
+            }
+            .unwrap_or_else(|e| {
+                vec![Event::Error {
+                    message: format!("history not loaded: {e:#}"),
+                }]
+            }),
+            None => vec![],
+        };
+        // Transcripts don't mark the end of a turn; don't mistake one for an interrupted turn.
+        if busy(&log) {
+            log.push(Event::TurnCompleted { usage: None });
         }
-        .unwrap_or_else(|e| {
-            vec![Event::Error {
-                message: format!("history not loaded: {e:#}"),
-            }]
-        }),
-        None => vec![],
-    };
-    let (inbox, inbox_rx) = mpsc::channel(32);
+        log.iter().for_each(|e| append(&events, e));
+        log
+    });
+    // Nobody waits for these answers anymore; the resumed agent asks again if it needs to.
+    for request in unresolved(&log) {
+        let lost = [
+            Event::ApprovalResolved {
+                id: request,
+                allow: false,
+            },
+            Event::Error {
+                message: "approval lost in daemon restart".into(),
+            },
+        ];
+        lost.iter().for_each(|e| append(&events, e));
+        log.extend(lost);
+    }
+    let mut queue = load_queue(&queue_path(d.port, &id));
+    if busy(&log) {
+        let error = Event::Error {
+            message: "daemon restarted mid-turn; resuming".into(),
+        };
+        append(&events, &error);
+        // Without a session the harness remembers nothing: send the message itself again.
+        let text = match &session {
+            Some(_) => Some(RESUME.to_string()),
+            None => log.iter().rev().find_map(|e| match e {
+                Event::User { text, .. } => Some(text.clone()),
+                _ => None,
+            }),
+        };
+        log.push(error);
+        // A second restart before the turn started finds it queued already.
+        if let Some(text) = text
+            && queue.turns.first().is_none_or(|t| t.text != text)
+        {
+            let turn = Turn {
+                id: random_hex(8),
+                text,
+            };
+            queue.turns.insert(0, turn);
+            save_queue(&queue_path(d.port, &id), &queue);
+        }
+    }
+    let (inbox, inbox_rx) = mpsc::channel(queue.turns.len().max(QUEUE));
+    for turn in &queue.turns {
+        inbox
+            .try_send(turn.clone())
+            .expect("channel fits the queue");
+    }
     let (live, _) = broadcast::channel(256);
     let chat = Chat {
         info: info.clone(),
         log,
         live,
         inbox,
-        notes: vec![],
+        queue,
         approvals: HashMap::new(),
     };
     {
@@ -414,7 +487,9 @@ fn start(d: &Daemon, info: ChatInfo, check: bool) -> Result<ChatInfo, String> {
             check_spawn(&infos, p, &d.settings)?;
         }
         chats.insert(id.clone(), chat);
-        save(d.port, &chats);
+        if check {
+            save(d.port, &chats);
+        }
         let _ = d.changed.send(());
     }
 
@@ -449,27 +524,27 @@ fn start(d: &Daemon, info: ChatInfo, check: bool) -> Result<ChatInfo, String> {
 
 /// Queue a turn, prefixed with any pending sub-agent notes.
 fn enqueue(d: &Daemon, chat: &str, id: String, text: String) -> Result<(), String> {
-    if d.draining.load(std::sync::atomic::Ordering::SeqCst) {
-        return Err("the daemon is restarting; send again in a few seconds".into());
-    }
     let mut chats = d.chats.lock().unwrap();
     let c = chats.get_mut(chat).ok_or(format!("no chat {chat}"))?;
     let queued = Event::Queued {
         id: id.clone(),
         text: text.clone(),
     };
-    let text = match c.notes.is_empty() {
+    let text = match c.queue.notes.is_empty() {
         true => text,
-        false => format!("{}\n\n{text}", c.notes.join("\n")),
+        false => format!("{}\n\n{text}", c.queue.notes.join("\n")),
     };
-    match c.inbox.try_send(Turn { id, text }) {
+    let turn = Turn { id, text };
+    match c.inbox.try_send(turn.clone()) {
         Ok(()) => {
-            c.notes.clear();
+            c.queue.notes.clear();
+            c.queue.turns.push(turn);
+            save_queue(&queue_path(d.port, chat), &c.queue);
             // Under the chat lock, so it is logged before the runner can log the turn's User event.
-            push(c, queued);
+            push(d.port, c, queued);
             Ok(())
         }
-        Err(mpsc::error::TrySendError::Full(_)) => Err("queue full (32 messages)".into()),
+        Err(mpsc::error::TrySendError::Full(_)) => Err(format!("queue full ({QUEUE} messages)")),
         Err(mpsc::error::TrySendError::Closed(_)) => Err(format!("chat {chat} is not running")),
     }
 }
@@ -587,11 +662,9 @@ pub fn notify_parent(d: &Daemon, chat: &str, text: &str, wake: bool) -> Result<S
         Ok("parent woken".into())
     } else {
         let mut chats = d.chats.lock().unwrap();
-        chats
-            .get_mut(&parent)
-            .ok_or("parent is gone")?
-            .notes
-            .push(msg);
+        let c = chats.get_mut(&parent).ok_or("parent is gone")?;
+        c.queue.notes.push(msg);
+        save_queue(&queue_path(d.port, &parent), &c.queue);
         Ok("parent informed".into())
     }
 }
@@ -684,10 +757,19 @@ fn record(d: &Daemon, chat: &str, event: Event) {
     let c = chats
         .get_mut(chat)
         .expect("chat exists while its runner does");
+    let mut new_session = false;
     match &event {
         // Turn start/end changes the list, so sidebars can show which chats are working.
         Event::User { .. } | Event::TurnCompleted { .. } => {
             c.info.busy = matches!(event, Event::User { .. });
+            // The turn started: the message now lives in the log, not the queue.
+            // ponytail: a crash between the two writes sends it twice, rather than never.
+            if let Event::User { id, .. } = &event
+                && let Some(i) = c.queue.turns.iter().position(|t| t.id == *id)
+            {
+                c.queue.turns.remove(i);
+                save_queue(&queue_path(d.port, chat), &c.queue);
+            }
             let _ = d.changed.send(());
         }
         Event::Stopped { .. } => {
@@ -697,55 +779,159 @@ fn record(d: &Daemon, chat: &str, event: Event) {
         }
         Event::SessionStarted { session_id } if c.info.session.as_ref() != Some(session_id) => {
             c.info.session = Some(session_id.clone());
-            push(c, event);
-            save(d.port, &chats);
-            let _ = d.changed.send(());
-            return;
+            new_session = true;
         }
         _ => {}
     }
-    push(c, event);
+    push(d.port, c, event);
+    if new_session {
+        save(d.port, &chats);
+        let _ = d.changed.send(());
+    }
 }
 
-fn push(c: &mut Chat, event: Event) {
+/// Log to disk, then memory, then subscribers.
+fn push(port: u16, c: &mut Chat, event: Event) {
+    append(&events_path(port, &c.info.id), &event);
     c.log.push(event.clone());
     let _ = c.live.send((c.log.len() as u64, event)); // Err = nobody subscribed
 }
 
-/// One list per port, so a test daemon never touches the real one.
-fn chats_path(port: u16) -> PathBuf {
+/// Is a turn open: a `User` with no later `TurnCompleted` or `Stopped`?
+fn busy(log: &[Event]) -> bool {
+    log.iter()
+        .rev()
+        .find_map(|e| match e {
+            Event::User { .. } => Some(true),
+            Event::TurnCompleted { .. } | Event::Stopped { .. } => Some(false),
+            _ => None,
+        })
+        .unwrap_or(false)
+}
+
+/// Ids of approval requests the log has no answer for.
+fn unresolved(log: &[Event]) -> Vec<String> {
+    let mut open = vec![];
+    for event in log {
+        match event {
+            Event::ApprovalRequested { id, .. } => open.push(id.clone()),
+            Event::ApprovalResolved { id, .. } => open.retain(|o| o != id),
+            _ => {}
+        }
+    }
+    open
+}
+
+/// All of one daemon's state; per port, so a test daemon never touches the real one.
+fn state_dir(port: u16) -> PathBuf {
     let home = std::env::home_dir().expect("home dir");
-    home.join(format!(".faden/chats-{port}.json"))
+    home.join(format!(".faden/{port}"))
+}
+
+fn events_path(port: u16, chat: &str) -> PathBuf {
+    state_dir(port).join(format!("events/{chat}.jsonl"))
+}
+
+fn queue_path(port: u16, chat: &str) -> PathBuf {
+    state_dir(port).join(format!("queue/{chat}.json"))
+}
+
+/// One event per line, so line n is seq n.
+fn append(path: &Path, event: &Event) {
+    let line = serde_json::to_string(event).expect("serialize event") + "\n";
+    let res = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(path)
+        .and_then(|mut f| f.write_all(line.as_bytes()));
+    if let Err(e) = res {
+        eprintln!("faden: cannot write {}: {e}", path.display());
+    }
+}
+
+/// The saved log, if there is one. A partial last line (crash mid-write) is cut off the file.
+fn load_log(path: &Path) -> Option<Vec<Event>> {
+    let mut bytes = std::fs::read(path).ok()?;
+    let end = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+    if end < bytes.len() {
+        bytes.truncate(end);
+        let cut = std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .and_then(|f| f.set_len(end as u64));
+        if let Err(e) = cut {
+            eprintln!("faden: cannot truncate {}: {e}", path.display());
+        }
+    }
+    let events = bytes.split_inclusive(|&b| b == b'\n').map(|line| {
+        // A bad line keeps its place, so later seqs don't shift.
+        serde_json::from_slice(line).unwrap_or_else(|e| Event::Error {
+            message: format!("unreadable log line: {e}"),
+        })
+    });
+    Some(events.collect())
+}
+
+fn load_queue(path: &Path) -> Queue {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Queue::default(); // nothing was ever queued
+    };
+    serde_json::from_str(&text).unwrap_or_else(|e| {
+        eprintln!("faden: bad {}: {e}", path.display());
+        Queue::default()
+    })
+}
+
+fn save_queue(path: &Path, queue: &Queue) {
+    write_atomic(
+        path,
+        &serde_json::to_string(queue).expect("serialize queue"),
+    );
+}
+
+/// Write then rename, so a crash mid-write never leaves a truncated file.
+fn write_atomic(path: &Path, text: &str) {
+    let tmp = path.with_extension("tmp");
+    if let Err(e) = std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, path)) {
+        eprintln!("faden: cannot save {}: {e}", path.display());
+    }
 }
 
 /// Write the chat list, so the next daemon can bring every chat back.
 fn save(port: u16, chats: &HashMap<String, Chat>) {
     let infos: Vec<&ChatInfo> = chats.values().map(|c| &c.info).collect();
     let json = serde_json::to_string_pretty(&infos).expect("serialize chats");
-    let path = chats_path(port);
-    let tmp = path.with_extension("json.tmp");
-    // Write then rename, so a crash mid-write never leaves a truncated file.
-    if let Err(e) = std::fs::write(&tmp, json).and_then(|_| std::fs::rename(&tmp, &path)) {
-        eprintln!("faden: cannot save {}: {e}", path.display());
-    }
+    write_atomic(&state_dir(port).join("chats.json"), &json);
 }
 
-/// Resume every saved chat that has a harness session, under its old id.
+/// Resume every saved chat that has a harness session or something to deliver, under its old id.
 // ponytail: chats are never removed from the list; add archive/delete when it grows.
 fn restore(d: &Daemon) -> anyhow::Result<()> {
-    let text = match std::fs::read_to_string(chats_path(d.port)) {
+    let dir = state_dir(d.port);
+    // The list used to live next to the state dir; read it there until the new one exists.
+    let old = dir.with_file_name(format!("chats-{}.json", d.port));
+    let text = match std::fs::read_to_string(dir.join("chats.json"))
+        .or_else(|_| std::fs::read_to_string(old))
+    {
         Ok(t) => t,
         Err(_) => return Ok(()), // first start
     };
     let infos: Vec<ChatInfo> = serde_json::from_str(&text).context("bad saved chat list")?;
-    for mut info in infos.into_iter().filter(|i| i.session.is_some()) {
-        info.running = true;
+    for mut info in infos {
         info.busy = false; // a turn cut off by the restart is not running anymore
         let id = info.id.clone();
+        if info.session.is_none()
+            && load_queue(&queue_path(d.port, &id)).turns.is_empty()
+            && !load_log(&events_path(d.port, &id)).is_some_and(|l| busy(&l))
+        {
+            continue; // never got a message: nothing to bring back
+        }
+        info.running = true;
         if let Err(e) = start(d, info, false) {
             eprintln!("faden: chat {id} not restored: {e}");
         }
     }
+    save(d.port, &d.chats.lock().unwrap());
     Ok(())
 }
 
@@ -843,7 +1029,6 @@ mod tests {
             token: Default::default(),
             settings: Default::default(),
             port: 0,
-            draining: Default::default(),
             changed: broadcast::channel(1).0,
         };
         let (live, mut events) = broadcast::channel(8);
@@ -852,7 +1037,7 @@ mod tests {
             log: vec![],
             live,
             inbox: mpsc::channel(1).0,
-            notes: vec![],
+            queue: Queue::default(),
             approvals: HashMap::new(),
         };
         d.chats.lock().unwrap().insert("a".into(), chat);
@@ -872,6 +1057,76 @@ mod tests {
             log.last(),
             Some(Event::ApprovalResolved { allow: true, .. })
         ));
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("faden-{name}-{}", random_hex(4)))
+    }
+
+    #[test]
+    fn busy_means_an_unfinished_turn() {
+        let user = Event::User {
+            id: "u".into(),
+            text: "hi".into(),
+        };
+        let done = Event::TurnCompleted { usage: None };
+        let stopped = Event::Stopped { error: None };
+        let note = Event::Error {
+            message: "x".into(),
+        };
+        assert!(!busy(&[]));
+        assert!(busy(&[user.clone(), note.clone()]));
+        assert!(!busy(&[user.clone(), done.clone(), note]));
+        assert!(!busy(&[user.clone(), stopped]));
+        assert!(busy(&[user.clone(), done, user]));
+    }
+
+    #[test]
+    fn unresolved_approvals() {
+        let asked = |id: &str| Event::ApprovalRequested {
+            id: id.into(),
+            tool: "Bash".into(),
+            input: Value::Null,
+        };
+        let answered = Event::ApprovalResolved {
+            id: "a".into(),
+            allow: true,
+        };
+        assert_eq!(unresolved(&[asked("a"), asked("b"), answered]), ["b"]);
+    }
+
+    #[test]
+    fn partial_last_line_is_truncated() {
+        let path = temp("log");
+        assert_eq!(load_log(&path), None);
+        let done = Event::TurnCompleted { usage: None };
+        append(&path, &done);
+        let whole = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, format!("{whole}{{\"type\":\"te")).unwrap();
+        assert_eq!(load_log(&path), Some(vec![done.clone()]));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), whole);
+        append(&path, &done); // lands on its own line
+        assert_eq!(load_log(&path), Some(vec![done.clone(), done]));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn queue_round_trip() {
+        let path = temp("queue");
+        assert!(load_queue(&path).turns.is_empty());
+        let turn = |id: &str| Turn {
+            id: id.into(),
+            text: "a\nb".into(),
+        };
+        let queue = Queue {
+            turns: vec![turn("1"), turn("2")],
+            notes: vec!["n".into()],
+        };
+        save_queue(&path, &queue);
+        let back = load_queue(&path);
+        assert_eq!(back.turns, queue.turns);
+        assert_eq!(back.notes, queue.notes);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
