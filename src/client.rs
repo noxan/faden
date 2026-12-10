@@ -104,10 +104,10 @@ pub async fn shutdown(port: u16) -> anyhow::Result<()> {
     Conn::open(port).await?.send(ClientMsg::Shutdown).await
 }
 
-/// Remove an idle chat.
+/// Archive an idle chat.
 pub async fn rm(port: u16, chat: String) -> anyhow::Result<()> {
     let mut conn = Conn::open(port).await?;
-    conn.send(ClientMsg::Remove { chat }).await?;
+    conn.send(ClientMsg::Archive { chat }).await?;
     match conn.recv().await? {
         ServerMsg::Error { message } => bail!(message),
         _ => Ok(()),

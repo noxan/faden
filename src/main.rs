@@ -49,7 +49,7 @@ enum Cmd {
     },
     /// List chats.
     Ls,
-    /// Remove an idle chat (and a clean sub-agent worktree, merged branch).
+    /// Archive an idle chat; also drops a clean sub-agent worktree and merged branch.
     Rm { chat: String },
     /// Send a message to a chat and print its turn.
     Send { chat: String, message: String },

@@ -308,8 +308,7 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
             .and_then(|text| enqueue(d, &chat, id, text))
             .err()
             .map(error),
-        ClientMsg::Archive { chat } => archive(d, &chat).err().map(error),
-        ClientMsg::Remove { chat } => Some(remove(d, &chat).map_or_else(error, |_| list(d))),
+        ClientMsg::Archive { chat } => Some(archive(d, &chat).map_or_else(error, |_| list(d))),
     }
 }
 
@@ -541,54 +540,6 @@ fn start(d: &Daemon, info: ChatInfo, check: bool) -> Result<ChatInfo, String> {
     Ok(info)
 }
 
-/// Forget an idle chat. Dropping its inbox ends the harness. A sub-agent's worktree goes too
-/// if it is clean, and its branch if merged; otherwise both stay for a human to look at.
-fn remove(d: &Daemon, chat: &str) -> Result<(), String> {
-    let info = {
-        let mut chats = d.chats.lock().unwrap();
-        let c = chats.get(chat).ok_or(format!("no chat {chat}"))?;
-        if c.info.busy || !c.queue.turns.is_empty() {
-            return Err(format!("chat {chat} is working; wait until it is idle"));
-        }
-        let info = chats.remove(chat).unwrap().info;
-        save(d.port, &chats);
-        info
-    };
-    let _ = std::fs::remove_file(events_path(d.port, chat));
-    let _ = std::fs::remove_file(queue_path(d.port, chat));
-    let _ = d.changed.send(());
-    let home = std::env::home_dir().ok_or("no home dir")?;
-    if info.cwd.starts_with(home.join(".faden/workspaces")) {
-        let git = |args: &[&str]| {
-            std::process::Command::new("git")
-                .arg("-C")
-                .arg(&info.cwd)
-                .args(args)
-                .output()
-                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-                .unwrap_or_default()
-        };
-        let branch = git(&["branch", "--show-current"]);
-        let common = git(&["rev-parse", "--path-format=absolute", "--git-common-dir"]);
-        // `worktree remove` refuses a dirty worktree; `branch -d` refuses an unmerged branch.
-        if git(&["status", "--porcelain"]).is_empty() {
-            let main = PathBuf::from(common);
-            let _ = std::process::Command::new("git")
-                .arg("--git-dir")
-                .arg(&main)
-                .args(["worktree", "remove"])
-                .arg(&info.cwd)
-                .output();
-            let _ = std::process::Command::new("git")
-                .arg("--git-dir")
-                .arg(&main)
-                .args(["branch", "-d", &branch])
-                .output();
-        }
-    }
-    Ok(())
-}
-
 /// Queue a turn, prefixed with any pending sub-agent notes.
 /// Most a message may carry; base64 in one WebSocket frame must stay under axum's 16 MiB.
 const MAX_UPLOAD: usize = 10 << 20;
@@ -635,6 +586,11 @@ fn attach(d: &Daemon, chat: &str, text: String, files: Vec<Upload>) -> Result<St
 fn enqueue(d: &Daemon, chat: &str, id: String, text: String) -> Result<(), String> {
     let mut chats = d.chats.lock().unwrap();
     let c = chats.get_mut(chat).ok_or(format!("no chat {chat}"))?;
+    if c.info.archived {
+        return Err(format!(
+            "chat {chat} is archived; it takes no more messages"
+        ));
+    }
     let queued = Event::Queued {
         id: id.clone(),
         text: text.clone(),
@@ -963,17 +919,52 @@ fn state_dir(port: u16) -> PathBuf {
     home.join(format!(".faden/{port}"))
 }
 
-/// Swapping in a dead inbox ends the runner, which kills the harness; log and list entry stay.
+/// Retire an idle chat: it stays listed with its log. Swapping in a dead inbox ends the runner,
+/// which kills the harness. A sub-agent's worktree goes if it is clean, and its branch if
+/// merged; otherwise both stay for a human to look at.
 fn archive(d: &Daemon, chat: &str) -> Result<(), String> {
-    let mut chats = d.chats.lock().unwrap();
-    let c = chats.get_mut(chat).ok_or(format!("no chat {chat}"))?;
-    if c.info.busy || !c.queue.turns.is_empty() {
-        return Err(format!("chat {chat} is working; wait until it is idle"));
-    }
-    c.info.archived = true;
-    c.inbox = mpsc::channel(1).0;
-    save(d.port, &chats);
+    let cwd = {
+        let mut chats = d.chats.lock().unwrap();
+        let c = chats.get_mut(chat).ok_or(format!("no chat {chat}"))?;
+        if c.info.busy || !c.queue.turns.is_empty() {
+            return Err(format!("chat {chat} is working; wait until it is idle"));
+        }
+        c.info.archived = true;
+        c.inbox = mpsc::channel(1).0;
+        let cwd = c.info.cwd.clone();
+        save(d.port, &chats);
+        cwd
+    };
     let _ = d.changed.send(());
+    let home = std::env::home_dir().ok_or("no home dir")?;
+    if cwd.starts_with(home.join(".faden/workspaces")) && cwd.is_dir() {
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(&cwd)
+                .args(args)
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .unwrap_or_default()
+        };
+        let branch = git(&["branch", "--show-current"]);
+        let common = git(&["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+        // `worktree remove` refuses a dirty worktree; `branch -d` refuses an unmerged branch.
+        if git(&["status", "--porcelain"]).is_empty() {
+            let main = PathBuf::from(common);
+            let _ = std::process::Command::new("git")
+                .arg("--git-dir")
+                .arg(&main)
+                .args(["worktree", "remove"])
+                .arg(&cwd)
+                .output();
+            let _ = std::process::Command::new("git")
+                .arg("--git-dir")
+                .arg(&main)
+                .args(["branch", "-d", &branch])
+                .output();
+        }
+    }
     Ok(())
 }
 
