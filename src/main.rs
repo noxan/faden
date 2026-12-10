@@ -49,6 +49,8 @@ enum Cmd {
     },
     /// List chats.
     Ls,
+    /// Remove an idle chat (and a clean sub-agent worktree, merged branch).
+    Rm { chat: String },
     /// Send a message to a chat and print its turn.
     Send { chat: String, message: String },
     /// Print a chat's events, then follow live.
@@ -88,6 +90,7 @@ async fn main() {
             .await
         }
         Cmd::Ls => client::ls(port).await,
+        Cmd::Rm { chat } => client::rm(port, chat).await,
         Cmd::Send { chat, message } => match client::send(port, chat, message).await {
             Ok(true) => std::process::exit(1), // the turn failed; its error was printed
             other => other.map(|_| ()),
