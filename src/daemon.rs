@@ -1,7 +1,7 @@
 //! `faden serve`: owns harness processes and their event logs. Clients talk to it over a
 //! WebSocket on 127.0.0.1; a browser closing or a CLI exiting never touches a running agent.
 
-use crate::event::{Event, Todo, TodoOp};
+use crate::event::{Event, Todo, TodoOp, Usage};
 use crate::proto::{ChatInfo, ClientMsg, Harness, ServerMsg, Turn, Upload, sub_agent_line};
 use crate::trial;
 use crate::tree::{Tree, Workspace, git, git_of};
@@ -121,6 +121,8 @@ pub struct Daemon {
     port: u16,
     /// Pinged when the chat list changes; every connection then pushes the new list.
     changed: broadcast::Sender<()>,
+    /// Latest account usage per harness.
+    usage: Arc<Mutex<Vec<Usage>>>,
 }
 
 /// `~/.faden/settings.json`; every field optional.
@@ -175,6 +177,7 @@ pub async fn serve(port: u16, replace: bool, detached: bool) -> anyhow::Result<(
         settings: Arc::new(load_settings()?),
         port,
         changed: broadcast::channel(16).0,
+        usage: Default::default(),
     };
     let app = Router::new()
         .route("/", get(upgrade))
@@ -1466,6 +1469,18 @@ fn check_spawn(
 
 /// Append to the chat's log and fan out, under one lock so `seq` order matches log order.
 fn record(d: &Daemon, chat: &str, event: Event) {
+    if let Event::Usage(new) = event {
+        let mut all = d.usage.lock().unwrap();
+        match all.iter_mut().find(|u| u.harness == new.harness) {
+            Some(u) => {
+                u.five_hour = new.five_hour.or(u.five_hour);
+                u.weekly = new.weekly.or(u.weekly);
+            }
+            None => all.push(new),
+        }
+        let _ = d.changed.send(());
+        return;
+    }
     let mut chats = d.chats.lock().unwrap();
     // Gone after `remove`: its runner may still report the harness exiting.
     let Some(c) = chats.get_mut(chat) else {
@@ -1943,7 +1958,8 @@ fn list(d: &Daemon) -> ServerMsg {
         .map(|c| c.info.clone())
         .collect();
     let tree = d.tree.lock().unwrap().clone();
-    ServerMsg::Chats { chats, tree }
+    let usage = d.usage.lock().unwrap().clone();
+    ServerMsg::Chats { chats, tree, usage }
 }
 
 fn tree_path(port: u16) -> PathBuf {
@@ -2192,6 +2208,7 @@ mod tests {
             settings: Default::default(),
             port: 0,
             changed: broadcast::channel(1).0,
+            usage: Default::default(),
         };
         let mut mirror = info("w", None, true);
         mirror.watch = true;
@@ -2261,6 +2278,7 @@ mod tests {
             settings: Default::default(),
             port: 0,
             changed: broadcast::channel(1).0,
+            usage: Default::default(),
         };
         let wake: Arc<tokio::sync::Notify> = Default::default();
         let chat = Chat {
@@ -2318,6 +2336,7 @@ mod tests {
             settings: Default::default(),
             port: 0,
             changed: broadcast::channel(1).0,
+            usage: Default::default(),
         };
         let (live, mut events) = broadcast::channel(8);
         let chat = Chat {
@@ -2360,6 +2379,7 @@ mod tests {
             settings: Default::default(),
             port: 0,
             changed: broadcast::channel(1).0,
+            usage: Default::default(),
         };
         let chat = Chat {
             info: info("t", None, true),

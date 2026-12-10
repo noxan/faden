@@ -1,12 +1,12 @@
 //! The client ⇄ daemon API: JSON text frames over one WebSocket.
 
-use crate::event::{Event, Todo, TodoOp};
+use crate::event::{Event, Todo, TodoOp, Usage};
 use crate::tree::Tree;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, clap::ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "snake_case")]
 pub enum Harness {
     Claude,
@@ -238,6 +238,9 @@ pub enum ServerMsg {
         /// Repos, projects and workspaces, for grouping the chats.
         #[serde(flatten, default)]
         tree: Tree,
+        /// Latest rate-limit usage per harness.
+        #[serde(default)]
+        usage: Vec<Usage>,
     },
     Event {
         chat: String,

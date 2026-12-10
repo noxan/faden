@@ -5,9 +5,12 @@ import type { Tree } from "./sidebar";
 
 export type Ev = { type: string; [k: string]: any };
 type Chat = { first: number | null; evs: Ev[] };
+type Win = { pct: number; resets_at: number | null } | null;
+export type Usage = { harness: string; five_hour: Win; weekly: Win };
 export type Machine = {
   name: string; port: string; token: string;
   ws: WebSocket | null; up: boolean; list: any[];
+  usage: Usage[]; // latest rate-limit windows per harness
   tree: Tree; // repos' projects and workspaces, to group `list` by
   // chat id → { first: seq of evs[0], evs }; older pages load on demand
   chats: Record<string, Chat>;
@@ -18,7 +21,7 @@ const params = new URLSearchParams(location.hash.slice(1));
 const spec = params.get("d") ?? `local:${params.get("port") ?? 7777}:${params.get("token")}`;
 export const machines: Machine[] = spec.split(",").map((entry) => {
   const [name, port, token] = entry.split(":");
-  return { name, port, token, ws: null, up: false, list: [], tree: { projects: [], workspaces: [] }, chats: {} };
+  return { name, port, token, ws: null, up: false, list: [], usage: [], tree: { projects: [], workspaces: [] }, chats: {} };
 });
 export const PAGE = 100;
 
@@ -143,6 +146,7 @@ import.meta.hot.dispose(() => {
 function onMessage(m: Machine, msg: any) {
   if (msg.type === "chats") {
     m.list = msg.chats;
+    m.usage = msg.usage ?? [];
     m.tree = { projects: msg.projects ?? [], workspaces: msg.workspaces ?? [] };
   }
   if (msg.type === "created") {

@@ -1,7 +1,8 @@
 //! Claude Code adapter: one line of `claude -p --output-format stream-json --verbose` in, events out.
 
 use crate::daemon::Inbox;
-use crate::event::Event;
+use crate::event::{Event, Usage, Window};
+use crate::proto::Harness;
 use anyhow::{Context, bail};
 use serde_json::Value;
 use std::io::Write as _;
@@ -70,6 +71,25 @@ pub fn parse_line(line: &str) -> Vec<Event> {
                 vec![Event::Error { message }, done]
             } else {
                 vec![done]
+            }
+        }
+        (Some("rate_limit_event"), _) => {
+            // `unifiedWindows` is absent on some events: nothing to report then.
+            let w = &v["rate_limit_info"]["unifiedWindows"];
+            let window = |k: &str| {
+                Some(Window {
+                    pct: w[k]["utilization"].as_f64()? * 100.0,
+                    resets_at: w[k]["resetsAt"].as_u64(),
+                })
+            };
+            let (five_hour, weekly) = (window("five_hour"), window("seven_day"));
+            match five_hour.is_some() || weekly.is_some() {
+                true => vec![Event::Usage(Usage {
+                    harness: Harness::Claude,
+                    five_hour,
+                    weekly,
+                })],
+                false => vec![],
             }
         }
         _ => vec![],
@@ -464,6 +484,25 @@ mod tests {
                     usage: Some(json!({"output_tokens": 4}))
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn rate_limit_event_reports_usage() {
+        let line = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":0.8,"resetsAt":1796901600},"seven_day":{"utilization":0.21,"resetsAt":1797087600}}},"session_id":"s1"}"#;
+        assert_eq!(
+            parse_line(line),
+            vec![Event::Usage(Usage {
+                harness: Harness::Claude,
+                five_hour: Some(Window {
+                    pct: 80.0,
+                    resets_at: Some(1796901600)
+                }),
+                weekly: Some(Window {
+                    pct: 21.0,
+                    resets_at: Some(1797087600)
+                }),
+            })]
         );
     }
 

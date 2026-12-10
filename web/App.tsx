@@ -4,7 +4,7 @@ import DOMPurify from "dompurify";
 import { board, nextStatus, stateOf, type Todo, todoRows } from "./board";
 import { group } from "./group";
 import { away, sidebar, tryAction } from "./sidebar";
-import { type Ev, PAGE, editOutbox, getVersion, isOpen, machines, open, outbox, post, restore, s, send, showSettings, subscribe } from "./store";
+import { type Ev, type Usage, PAGE, editOutbox, getVersion, isOpen, machines, open, outbox, post, restore, s, send, showSettings, subscribe } from "./store";
 
 // Only components here, so Fast Refresh swaps edits in place and keeps their state.
 
@@ -78,6 +78,7 @@ function Nav() {
           return (
             <Fragment key={m.name}>
               <div className="machine">{m.up ? m.name : `${m.name} (offline)`}</div>
+              {m.usage.map((u) => <UsageLine key={u.harness} u={u} />)}
               {projects.map(({ p, workspaces }) => (
                 <Fragment key={p.id}>
                   {head("project", p.name, p.id, [`New workspace in ${p.name}`, () => {
@@ -199,6 +200,25 @@ function Ask({ e, allowed, offline, answer }: {
           </>
         ) : allowed ? "✓ Answered" : "✗ Skipped"}
       </div>
+    </div>
+  );
+}
+
+// Rate-limit usage of one harness's account: warn color from 80%.
+function UsageLine({ u }: { u: Usage }) {
+  const cell = (label: string, w: Usage["five_hour"]) =>
+    w && (
+      <span className={w.pct >= 80 ? "hot" : ""}>
+        {label} {Math.round(w.pct)}%
+      </span>
+    );
+  const reset = (label: string, w: Usage["five_hour"]) =>
+    w?.resets_at ? `${label} resets ${new Date(w.resets_at * 1000).toLocaleString()}` : "";
+  return (
+    <div className="usage" title={[reset("5h", u.five_hour), reset("week", u.weekly)].filter(Boolean).join("\n")}>
+      {u.harness} {cell("5h", u.five_hour)}
+      {u.five_hour && u.weekly && " · "}
+      {cell("wk", u.weekly)}
     </div>
   );
 }

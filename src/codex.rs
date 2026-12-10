@@ -7,7 +7,8 @@
 
 use crate::claude::{check_session_id, tool_output};
 use crate::daemon::Inbox;
-use crate::event::Event;
+use crate::event::{Event, Usage, Window};
+use crate::proto::Harness;
 use anyhow::{Context, anyhow, bail};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -58,7 +59,28 @@ pub fn parse_notification(v: &Value) -> Vec<Event> {
                 None => vec![done],
             }
         }
+        Some("account/rateLimits/updated") => usage(p),
         _ => vec![],
+    }
+}
+
+/// Codex's `{rateLimits: {primary, secondary}}`: 5-hour and weekly windows, usedPercent 0-100.
+fn usage(p: &Value) -> Vec<Event> {
+    let window = |w: &Value| {
+        Some(Window {
+            pct: w["usedPercent"].as_f64()?,
+            resets_at: w["resetsAt"].as_u64(),
+        })
+    };
+    let r = &p["rateLimits"];
+    let (five_hour, weekly) = (window(&r["primary"]), window(&r["secondary"]));
+    match five_hour.is_some() || weekly.is_some() {
+        true => vec![Event::Usage(Usage {
+            harness: Harness::Codex,
+            five_hour,
+            weekly,
+        })],
+        false => vec![],
     }
 }
 
@@ -383,6 +405,13 @@ pub async fn run<F: Future<Output = bool>>(
     rpc.call("initialize", json!({"clientInfo": client}), emit, ask)
         .await?;
     rpc.send(json!({"method": "initialized"})).await?;
+    // Best effort: a value now, without waiting for `account/rateLimits/updated`.
+    if let Ok(r) = rpc
+        .call("account/rateLimits/read", Value::Null, emit, ask)
+        .await
+    {
+        usage(&r).into_iter().for_each(&mut *emit);
+    }
 
     let config = json!({"mcp_servers": {"faden": {"url": mcp_url}}});
     let thread = match &session {
@@ -479,6 +508,27 @@ mod tests {
                 },
                 Event::TurnCompleted { usage: None },
             ]
+        );
+    }
+
+    #[test]
+    fn rate_limits_notification_reports_usage() {
+        let v = json!({"method":"account/rateLimits/updated","params":{"rateLimits":{
+            "primary":{"usedPercent":12,"windowDurationMins":300,"resetsAt":100},
+            "secondary":{"usedPercent":40,"windowDurationMins":10080,"resetsAt":200}}}});
+        let w = |pct, at| {
+            Some(Window {
+                pct,
+                resets_at: Some(at),
+            })
+        };
+        assert_eq!(
+            parse_notification(&v),
+            vec![Event::Usage(Usage {
+                harness: Harness::Codex,
+                five_hour: w(12.0, 100),
+                weekly: w(40.0, 200),
+            })]
         );
     }
 

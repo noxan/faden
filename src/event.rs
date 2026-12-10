@@ -1,3 +1,4 @@
+use crate::proto::Harness;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -71,6 +72,24 @@ impl TodoOp {
             }
         })
     }
+}
+
+/// One rate-limit window of an account.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Window {
+    /// Used share, 0-100.
+    pub pct: f64,
+    /// Unix seconds.
+    pub resets_at: Option<u64>,
+}
+
+/// An account's rate-limit usage. Per account, not per chat: the daemon keeps the latest
+/// per harness and never logs it. A `None` window is unchanged, not zero.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Usage {
+    pub harness: Harness,
+    pub five_hour: Option<Window>,
+    pub weekly: Option<Window>,
 }
 
 /// What Faden shows for any harness. Each adapter maps its own wire format onto this.
@@ -158,6 +177,8 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         by: Option<String>,
     },
+    /// Account usage, from any chat of the harness; kept by the daemon, not in the chat's log.
+    Usage(Usage),
     /// The harness process ended; `error` says why if it wasn't a clean shutdown.
     Stopped {
         error: Option<String>,
