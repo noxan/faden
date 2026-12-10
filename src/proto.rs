@@ -24,6 +24,9 @@ pub struct ChatInfo {
     pub parent: Option<String>,
     /// False once the harness process has exited.
     pub running: bool,
+    /// A turn is running (between its User event and TurnCompleted).
+    #[serde(default)]
+    pub busy: bool,
 }
 
 /// One human message waiting for its turn.

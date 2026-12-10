@@ -33,8 +33,6 @@ struct Chat {
     inbox: mpsc::Sender<Turn>,
     /// Non-waking sub-agent notes, prepended to this chat's next message.
     notes: Vec<String>,
-    /// A turn is running (between its User event and TurnCompleted).
-    busy: bool,
 }
 
 #[derive(Clone)]
@@ -130,7 +128,7 @@ async fn drain(d: Daemon) {
             .lock()
             .unwrap()
             .values()
-            .all(|c| !c.busy && c.inbox.capacity() == c.inbox.max_capacity());
+            .all(|c| !c.info.busy && c.inbox.capacity() == c.inbox.max_capacity());
         if idle {
             eprintln!("faden: idle, exiting for the new daemon");
             std::process::exit(0);
@@ -346,6 +344,7 @@ fn create(
         cwd,
         parent,
         running: true,
+        busy: false,
     };
     start(d, info, true)
 }
@@ -383,7 +382,6 @@ fn start(d: &Daemon, info: ChatInfo, check: bool) -> Result<ChatInfo, String> {
         live,
         inbox,
         notes: vec![],
-        busy: false,
     };
     {
         // Check and insert under one lock, so two spawns at once can't both pass the limit.
@@ -577,11 +575,14 @@ fn record(d: &Daemon, chat: &str, event: Event) {
         .get_mut(chat)
         .expect("chat exists while its runner does");
     match &event {
-        Event::User { .. } => c.busy = true,
-        Event::TurnCompleted { .. } => c.busy = false,
+        // Turn start/end changes the list, so sidebars can show which chats are working.
+        Event::User { .. } | Event::TurnCompleted { .. } => {
+            c.info.busy = matches!(event, Event::User { .. });
+            let _ = d.changed.send(());
+        }
         Event::Stopped { .. } => {
             c.info.running = false;
-            c.busy = false;
+            c.info.busy = false;
             let _ = d.changed.send(());
         }
         Event::SessionStarted { session_id } if c.info.session.as_ref() != Some(session_id) => {
@@ -627,6 +628,7 @@ fn restore(d: &Daemon) -> anyhow::Result<()> {
     let infos: Vec<ChatInfo> = serde_json::from_str(&text).context("bad saved chat list")?;
     for mut info in infos.into_iter().filter(|i| i.session.is_some()) {
         info.running = true;
+        info.busy = false; // a turn cut off by the restart is not running anymore
         let id = info.id.clone();
         if let Err(e) = start(d, info, false) {
             eprintln!("faden: chat {id} not restored: {e}");
@@ -689,6 +691,7 @@ mod tests {
             cwd: "/".into(),
             parent: parent.map(Into::into),
             running,
+            busy: false,
         }
     }
 
