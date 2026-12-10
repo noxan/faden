@@ -155,6 +155,10 @@ pub enum ClientMsg {
     Unarchive {
         chat: String,
     },
+    /// Turn a mirror whose terminal has closed into a chat faden runs, resuming its session.
+    TakeOver {
+        chat: String,
+    },
     /// Queue a message; turns run one at a time in order.
     Send {
         chat: String,

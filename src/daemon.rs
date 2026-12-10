@@ -450,6 +450,7 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
             .map(error),
         ClientMsg::Archive { chat } => Some(archive(d, &chat).map_or_else(error, |_| list(d))),
         ClientMsg::Unarchive { chat } => unarchive(d, &chat).err().map(error),
+        ClientMsg::TakeOver { chat } => take_over(d, &chat).err().map(error),
         // Recorded per connection in `connection`, which releases them when it ends.
         ClientMsg::Hold { chat, id } => hold(d, &chat, &id).err().map(error),
         ClientMsg::Edit { chat, id, text } => edit(d, &chat, &id, text).err().map(error),
@@ -1267,6 +1268,32 @@ fn archive(d: &Daemon, chat: &str) -> Result<(), String> {
 }
 
 /// Start the chat afresh from its saved log; subscribers of the old entry must subscribe again.
+/// Only once its terminal has closed: two harnesses on one session would trample each other.
+fn take_over(d: &Daemon, chat: &str) -> Result<(), String> {
+    let mut info = {
+        let chats = d.chats.lock().unwrap();
+        chats
+            .get(chat)
+            .ok_or(format!("no chat {chat}"))?
+            .info
+            .clone()
+    };
+    if !info.watch {
+        return Ok(());
+    }
+    if info.running {
+        return Err(format!(
+            "chat {chat} is still open in its terminal; close it there first"
+        ));
+    }
+    info.watch = false;
+    info.archived = false;
+    info.running = true;
+    start(d, info, false)?;
+    save(d.port, &d.chats.lock().unwrap());
+    Ok(())
+}
+
 fn unarchive(d: &Daemon, chat: &str) -> Result<(), String> {
     let mut info = {
         let chats = d.chats.lock().unwrap();
@@ -1670,6 +1697,38 @@ mod tests {
         assert_eq!(ship_name(&chats), SHIP_NAMES[0]);
         chats.insert("x".into(), chat(SHIP_NAMES[0])); // all taken: any name will do
         assert!(SHIP_NAMES.contains(&ship_name(&chats).as_str()));
+    }
+
+    #[test]
+    fn take_over_waits_for_the_terminal_to_close() {
+        let d = Daemon {
+            chats: Default::default(),
+            token: Default::default(),
+            settings: Default::default(),
+            port: 0,
+            changed: broadcast::channel(1).0,
+        };
+        let mut mirror = info("w", None, true);
+        mirror.watch = true;
+        d.chats.lock().unwrap().insert(
+            "w".into(),
+            Chat {
+                info: mirror,
+                log: vec![],
+                live: broadcast::channel(1).0,
+                wake: Default::default(),
+                gate: Gate::default(),
+                queue: Queue::default(),
+                approvals: HashMap::new(),
+                token: String::new(),
+            },
+        );
+        assert!(
+            take_over(&d, "w")
+                .unwrap_err()
+                .contains("close it there first")
+        );
+        assert!(take_over(&d, "nope").is_err());
     }
 
     #[tokio::test]
