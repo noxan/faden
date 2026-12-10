@@ -348,13 +348,14 @@ function Compose() {
     const { m, id } = s.current!;
     return (
       <div className="banner">
-        {info.running ? "Mirrors a Claude session open in a terminal; read-only here." : "Mirrored a terminal session that has closed."}
-        <button
-          disabled={!m.up || info.busy}
-          onClick={() => confirm(`Archive "${info.name || id}"? It stops being mirrored.`) && send(m, { type: "archive", chat: id })}
-        >
-          Archive
-        </button>
+        {info.running
+          ? "Mirrors a Claude session open in a terminal. Close it there to continue here."
+          : "Its terminal has closed."}
+        {!info.running && (
+          <button disabled={!m.up} onClick={() => restore(m, id, "take_over")}>
+            Continue here
+          </button>
+        )}
       </div>
     );
   }

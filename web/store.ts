@@ -83,8 +83,8 @@ export function editOutbox(id: string, change: { held: boolean; text?: string } 
 }
 
 // Start an archived chat again; its entry is new on the daemon, so subscribe afresh.
-export function restore(m: Machine, id: string) {
-  send(m, { type: "unarchive", chat: id });
+export function restore(m: Machine, id: string, type: "unarchive" | "take_over" = "unarchive") {
+  send(m, { type, chat: id });
   delete m.chats[id];
   open(m, id);
 }
