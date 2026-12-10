@@ -4,7 +4,9 @@ use crate::event::Event;
 use crate::proto::Turn;
 use anyhow::{Context, bail};
 use serde_json::Value;
-use std::path::PathBuf;
+use std::io::Write as _;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
@@ -127,12 +129,14 @@ fn history_from(transcript: &str) -> Vec<Event> {
 }
 
 /// Run a Claude session: one process, one turn per message from `inbox`, until `inbox` closes.
+#[allow(clippy::too_many_arguments)]
 pub async fn run(
     session: Option<String>,
     model: Option<String>,
     permission_mode: String,
     cwd: PathBuf,
     mcp_url: String,
+    mcp_file: &Path,
     mut inbox: mpsc::Receiver<Turn>,
     mut emit: impl FnMut(Event),
 ) -> anyhow::Result<()> {
@@ -151,9 +155,18 @@ pub async fn run(
     // `timeout` outlives an approval card (10 min); the HTTP default gives up after 5 idle minutes.
     let faden = serde_json::json!({"type": "http", "url": mcp_url, "timeout": 660_000});
     let mcp = serde_json::json!({"mcpServers": {"faden": faden}});
+    // A file, not argv: `ps` shows a command line to every process of this user (on Linux,
+    // to every user).
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(mcp_file)
+        .and_then(|mut f| f.write_all(mcp.to_string().as_bytes()))
+        .with_context(|| format!("cannot write {}", mcp_file.display()))?;
+    cmd.arg("--mcp-config").arg(mcp_file);
     cmd.args([
-        "--mcp-config",
-        &mcp.to_string(),
         // Not the whole server: `approve` is for Claude Code's own permission prompts.
         "--allowedTools",
         "mcp__faden__spawn,mcp__faden__notify_parent",

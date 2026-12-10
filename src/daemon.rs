@@ -110,7 +110,9 @@ pub async fn serve(port: u16, replace: bool) -> anyhow::Result<()> {
         .route("/mcp/{chat}", post(crate::mcp::handle))
         .with_state(daemon.clone());
     let listener = bind(port, replace).await?;
-    for sub in ["events", "queue"] {
+    // Old harness credentials: dead with the old daemon, rewritten for every chat started.
+    let _ = std::fs::remove_dir_all(state_dir(port).join("mcp"));
+    for sub in ["events", "queue", "mcp"] {
         std::fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700) // transcripts: only this user may read them
@@ -532,6 +534,7 @@ fn start(d: &Daemon, info: ChatInfo, check: bool) -> Result<ChatInfo, String> {
     }
 
     let mcp = format!("http://127.0.0.1:{}/mcp/{id}?token={token}", d.port);
+    let mcp_file = state_dir(d.port).join(format!("mcp/{id}.json"));
     let d = d.clone();
     tokio::spawn(async move {
         // Owns its handles: a borrowing async closure would make this task non-`Send`.
@@ -547,7 +550,17 @@ fn start(d: &Daemon, info: ChatInfo, check: bool) -> Result<ChatInfo, String> {
         let res = match harness {
             _ if !cwd.is_dir() => Err(anyhow::anyhow!("folder {} is gone", cwd.display())),
             Harness::Claude => {
-                claude::run(session, model, permission_mode, cwd, mcp, inbox_rx, emit).await
+                claude::run(
+                    session,
+                    model,
+                    permission_mode,
+                    cwd,
+                    mcp,
+                    &mcp_file,
+                    inbox_rx,
+                    emit,
+                )
+                .await
             }
             Harness::Codex => codex::run(session, model, cwd, mcp, inbox_rx, emit, ask).await,
         };
