@@ -406,12 +406,20 @@ fn start(d: &Daemon, info: ChatInfo, check: bool) -> Result<ChatInfo, String> {
     let mcp = format!("http://127.0.0.1:{}/mcp/{id}?token={}", d.port, d.token);
     let d = d.clone();
     tokio::spawn(async move {
+        // Owns its handles: a borrowing async closure would make this task non-`Send`.
+        let ask = {
+            let (d, id) = (d.clone(), id.clone());
+            move |tool, input| {
+                let (d, id) = (d.clone(), id.clone());
+                async move { request_approval(&d, &id, tool, input).await }
+            }
+        };
         let emit = |ev| record(&d, &id, ev);
         let res = match harness {
             Harness::Claude => {
                 claude::run(session, model, permission_mode, cwd, mcp, inbox_rx, emit).await
             }
-            Harness::Codex => codex::run(session, model, cwd, mcp, inbox_rx, emit).await,
+            Harness::Codex => codex::run(session, model, cwd, mcp, inbox_rx, emit, ask).await,
         };
         // ponytail: a dead harness stays dead; restart with resume comes with persistence.
         let error = res.err().map(|e| format!("{e:#}"));
