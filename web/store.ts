@@ -62,7 +62,8 @@ export function open(m: Machine, id: string) {
 let alive = true;
 // Reconnect forever: a restarted daemon brings its chats back under the same ids.
 function connect(m: Machine) {
-  m.ws = new WebSocket(`ws://127.0.0.1:${m.port}/?token=${m.token}`);
+  // The token rides as a subprotocol, not in the URL, which proxies and history keep.
+  m.ws = new WebSocket(`ws://127.0.0.1:${m.port}/`, ["faden", m.token]);
   m.ws.onopen = () => {
     m.up = true;
     m.chats = {}; // a new daemon numbers events anew

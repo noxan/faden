@@ -22,7 +22,10 @@ a speed bump: **an unsandboxed agent running as your user can read the token and
 can, including answering its own approvals**, as can one that edits Faden's own code. Approvals
 guard against a mistaken agent, not a hostile one; for that, sandbox it or run it as another user.
 Also accepted: another local user who grabs the port while the daemon restarts sees the token.
-Upgrading needs nothing; the old token keeps working. A web UI served from elsewhere (e.g. `tailscale
-serve`) needs its origin in `~/.faden/settings.json`: `{"allowed_origins": ["https://box.tailnet.ts.net"]}`. On a multi-user Linux machine, older
+Clients send the token as a WebSocket subprotocol, not in the URL, so this web UI and CLI need a
+daemon from the same build: after pulling, run `faden serve --replace` (it still stops an older
+daemon); open pages reconnect by themselves. The old token keeps working. A web UI served from
+elsewhere (e.g. `tailscale serve`) needs its origin in `~/.faden/settings.json`:
+`{"allowed_origins": ["https://box.tailnet.ts.net"]}`. On a multi-user Linux machine, older
 daemons showed the token to other users in `ps`: stop the daemon, delete `~/.faden/token`,
 start it, and reopen the web UI with the new token.

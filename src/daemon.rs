@@ -166,30 +166,52 @@ fn shutdown(d: Daemon) {
 
 #[derive(Deserialize)]
 struct Auth {
-    token: String,
+    token: Option<String>,
 }
 
-/// Gate: the per-install token, and no cross-site browser pages (a website can reach localhost)
-/// unless its origin is in `allowed_origins`.
+/// The subprotocol clients offer next to their token; the daemon picks it.
+pub const PROTOCOL: &str = "faden";
+
 async fn upgrade(
     State(d): State<Daemon>,
     Query(auth): Query<Auth>,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Result<Response, StatusCode> {
-    if !same(&auth.token, &d.token) {
-        return Err(StatusCode::UNAUTHORIZED);
-    }
-    if let Some(origin) = headers.get("origin").and_then(|o| o.to_str().ok())
-        && !origin_ok(origin, &d.settings.allowed_origins)
-    {
-        return Err(StatusCode::FORBIDDEN);
-    }
+    let header = |name| headers.get(name).and_then(|v| v.to_str().ok());
+    gate(
+        &d.token,
+        auth.token.as_deref(),
+        header("sec-websocket-protocol"),
+        header("origin"),
+        &d.settings.allowed_origins,
+    )?;
+    let ws = ws.protocols([PROTOCOL]);
     Ok(ws.on_upgrade(move |socket| connection(socket, d)))
 }
 
-fn origin_ok(origin: &str, allowed: &[String]) -> bool {
-    is_local_origin(origin) || allowed.iter().any(|a| a == origin)
+/// The human token, offered as a subprotocol (`faden, <token>`) so it stays out of URLs, which
+/// proxies and browser history keep; and no cross-site browser pages (a website can reach
+/// localhost) unless its origin is in `allowed_origins`.
+// ponytail: `?token=` still accepted so a new `serve --replace` can stop an old daemon; drop it
+// once no daemon predates the subprotocol.
+fn gate(
+    token: &str,
+    query: Option<&str>,
+    protocols: Option<&str>,
+    origin: Option<&str>,
+    allowed: &[String],
+) -> Result<(), StatusCode> {
+    let offered = protocols.unwrap_or_default().split(',').map(str::trim);
+    if !query.into_iter().chain(offered).any(|t| same(t, token)) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    match origin {
+        Some(o) if !is_local_origin(o) && !allowed.iter().any(|a| a == o) => {
+            Err(StatusCode::FORBIDDEN)
+        }
+        _ => Ok(()),
+    }
 }
 
 fn is_local_origin(origin: &str) -> bool {
@@ -1494,12 +1516,25 @@ mod tests {
     }
 
     #[test]
-    fn allowed_origins_pass() {
-        let allowed = ["https://box.ts.net".to_string()];
-        assert!(origin_ok("http://localhost:3000", &allowed));
-        assert!(origin_ok("https://box.ts.net", &allowed));
-        assert!(!origin_ok("https://box.ts.net.evil.example", &allowed));
-        assert!(!origin_ok("https://evil.example", &allowed));
+    fn gate_checks_token_and_origin() {
+        let ok = |q, p, o| gate("t0k", q, p, o, &["https://box.ts.net".into()]);
+        assert_eq!(ok(None, Some("faden, t0k"), None), Ok(()));
+        assert_eq!(ok(Some("t0k"), None, None), Ok(())); // old clients
+        assert_eq!(ok(None, Some("faden"), None), Err(StatusCode::UNAUTHORIZED));
+        assert_eq!(ok(None, None, None), Err(StatusCode::UNAUTHORIZED));
+        assert_eq!(
+            ok(Some("nope"), Some("faden, t0"), None),
+            Err(StatusCode::UNAUTHORIZED)
+        );
+        let p = Some("faden,t0k");
+        assert_eq!(ok(None, p, Some("http://localhost:3000")), Ok(()));
+        assert_eq!(ok(None, p, Some("https://box.ts.net")), Ok(()));
+        assert_eq!(
+            ok(None, p, Some("https://evil.example")),
+            Err(StatusCode::FORBIDDEN)
+        );
+        let suffix = Some("https://box.ts.net.evil.example");
+        assert_eq!(ok(None, p, suffix), Err(StatusCode::FORBIDDEN));
     }
 
     #[test]

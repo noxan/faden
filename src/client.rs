@@ -1,6 +1,6 @@
 //! CLI commands that talk to the daemon. Each is a short WebSocket conversation.
 
-use crate::daemon::{random_hex, token_path};
+use crate::daemon::{PROTOCOL, random_hex, token_path};
 use crate::event::Event;
 use crate::proto::{ClientMsg, Harness, ServerMsg};
 use anyhow::{Context, bail};
@@ -10,16 +10,29 @@ use std::io::{ErrorKind, Write};
 use std::path::PathBuf;
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 struct Conn(WebSocketStream<MaybeTlsStream<TcpStream>>);
 
 impl Conn {
-    async fn open(port: u16) -> anyhow::Result<Self> {
+    /// `legacy` sends the token in the URL, the only way a daemon older than the subprotocol
+    /// understands; `serve --replace` needs it to stop one.
+    async fn open(port: u16, legacy: bool) -> anyhow::Result<Self> {
         let token = std::fs::read_to_string(token_path())
             .context("no daemon token: start the daemon with `faden serve`")?;
-        let url = format!("ws://127.0.0.1:{port}/?token={}", token.trim());
-        let (ws, _) = tokio_tungstenite::connect_async(url)
+        let token = token.trim();
+        let mut req = match legacy {
+            true => format!("ws://127.0.0.1:{port}/?token={token}"),
+            false => format!("ws://127.0.0.1:{port}/"),
+        }
+        .into_client_request()?;
+        if !legacy {
+            let protocols = format!("{PROTOCOL}, {token}").parse()?;
+            req.headers_mut()
+                .insert("sec-websocket-protocol", protocols);
+        }
+        let (ws, _) = tokio_tungstenite::connect_async(req)
             .await
             .context("cannot reach the daemon: is `faden serve` running?")?;
         Ok(Self(ws))
@@ -81,7 +94,7 @@ pub async fn new(
     let cwd = cwd
         .canonicalize()
         .with_context(|| format!("no such directory {}", cwd.display()))?;
-    let mut conn = Conn::open(port).await?;
+    let mut conn = Conn::open(port, false).await?;
     conn.send(ClientMsg::Create {
         harness,
         name,
@@ -101,12 +114,15 @@ pub async fn new(
 
 /// Ask the running daemon to exit.
 pub async fn shutdown(port: u16) -> anyhow::Result<()> {
-    Conn::open(port).await?.send(ClientMsg::Shutdown).await
+    Conn::open(port, true)
+        .await?
+        .send(ClientMsg::Shutdown)
+        .await
 }
 
 /// Archive an idle chat.
 pub async fn rm(port: u16, chat: String) -> anyhow::Result<()> {
-    let mut conn = Conn::open(port).await?;
+    let mut conn = Conn::open(port, false).await?;
     conn.send(ClientMsg::Archive { chat }).await?;
     match conn.recv().await? {
         ServerMsg::Error { message } => bail!(message),
@@ -115,7 +131,7 @@ pub async fn rm(port: u16, chat: String) -> anyhow::Result<()> {
 }
 
 pub async fn ls(port: u16) -> anyhow::Result<()> {
-    let mut conn = Conn::open(port).await?;
+    let mut conn = Conn::open(port, false).await?;
     conn.send(ClientMsg::List).await?;
     match conn.recv().await? {
         ServerMsg::Chats { chats } => {
@@ -130,7 +146,7 @@ pub async fn ls(port: u16) -> anyhow::Result<()> {
 
 /// Queue a message and print its turn. Returns true if the turn failed.
 pub async fn send(port: u16, chat: String, text: String) -> anyhow::Result<bool> {
-    let mut conn = Conn::open(port).await?;
+    let mut conn = Conn::open(port, false).await?;
     // Subscribe first (live only), so nothing of our turn can slip past.
     conn.send(ClientMsg::Subscribe {
         chat: chat.clone(),
@@ -168,7 +184,7 @@ pub async fn send(port: u16, chat: String, text: String) -> anyhow::Result<bool>
 
 /// Print a chat's events after `after`, then follow live until the chat stops.
 pub async fn watch(port: u16, chat: String, after: u64) -> anyhow::Result<()> {
-    let mut conn = Conn::open(port).await?;
+    let mut conn = Conn::open(port, false).await?;
     conn.send(ClientMsg::Subscribe {
         chat,
         after_seq: Some(after),
