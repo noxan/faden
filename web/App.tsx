@@ -55,6 +55,9 @@ const Event = memo(function Event({ e }: { e: Ev }) {
 function Log() {
   const ref = useRef<HTMLDivElement>(null);
   const c = s.current && s.current.m.chats[s.current.id];
+  // Queued messages wait at the bottom until their turn starts (their User event arrives).
+  const started = new Set(c?.evs.filter((e) => e.type === "user").map((e) => e.id));
+  const pending = c?.evs.filter((e) => e.type === "queued" && !started.has(e.id)) ?? [];
   // Stay in place when older events were prepended, otherwise follow the newest line.
   useLayoutEffect(() => {
     const log = ref.current!;
@@ -72,6 +75,7 @@ function Log() {
         </div>
       )}
       {c?.evs.map((e, i) => <Event key={c.first! + i} e={e} />)}
+      {pending.map((e) => <div key={e.id} className="user pending" title="queued">{e.text}</div>)}
       {s.notes.map((n, i) => <div key={`n${i}`} className={n.cls}>{n.text}</div>)}
     </div>
   );
