@@ -77,13 +77,7 @@ pub fn parse_line(line: &str) -> Vec<Event> {
 
 /// The transcript of an existing session, as events: what a resumed chat starts with.
 pub fn history(session: &str) -> anyhow::Result<Vec<Event>> {
-    if session.is_empty()
-        || !session
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-')
-    {
-        bail!("bad session id {session:?}");
-    }
+    check_session_id(session)?;
     let projects = std::env::home_dir()
         .context("no home dir")?
         .join(".claude/projects");
@@ -96,6 +90,14 @@ pub fn history(session: &str) -> anyhow::Result<Vec<Event>> {
         }
     }
     bail!("no transcript for session {session}")
+}
+
+/// Session ids end up in file names: reject anything that could leave the transcript dir.
+pub fn check_session_id(id: &str) -> anyhow::Result<()> {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        bail!("bad session id {id:?}");
+    }
+    Ok(())
 }
 
 /// Pure mapping of a transcript (`~/.claude/projects/*/<session>.jsonl`) to events.

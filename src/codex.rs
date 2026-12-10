@@ -5,12 +5,12 @@
 //! - notifications: `{method, params}` without an id (the event stream);
 //! - server requests: `{id, method, params}`, e.g. asking us to approve a command.
 
-use crate::claude::tool_output;
+use crate::claude::{check_session_id, tool_output};
 use crate::event::Event;
 use crate::proto::Turn;
 use anyhow::{Context, anyhow, bail};
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{ChildStdin, ChildStdout, Command};
@@ -105,6 +105,107 @@ fn output_of(item: &Value) -> String {
 
 fn str_of(v: &Value) -> String {
     v.as_str().unwrap_or_default().to_string()
+}
+
+/// The rollout of an existing thread, as events: what a resumed chat starts with.
+pub fn history(thread_id: &str) -> anyhow::Result<Vec<Event>> {
+    check_session_id(thread_id)?;
+    let sessions = std::env::home_dir()
+        .context("no home dir")?
+        .join(".codex/sessions");
+    let path = find_rollout(&sessions, &format!("-{thread_id}.jsonl"))
+        .with_context(|| format!("no rollout for session {thread_id}"))?;
+    Ok(history_from(&std::fs::read_to_string(path)?))
+}
+
+/// Rollouts live in `YYYY/MM/DD/` below `dir`.
+fn find_rollout(dir: &Path, suffix: &str) -> Option<PathBuf> {
+    std::fs::read_dir(dir).ok()?.flatten().find_map(|entry| {
+        let path = entry.path();
+        if path.is_dir() {
+            find_rollout(&path, suffix)
+        } else {
+            let name = entry.file_name();
+            name.to_str()?.ends_with(suffix).then_some(path)
+        }
+    })
+}
+
+/// Pure mapping of a rollout. Only `item_completed` lines are read: they are the thread's items,
+/// like the live stream. `response_item` lines repeat them as raw model traffic.
+// ponytail: paginated history only (all rollouts since codex 0.171); older formats load empty.
+fn history_from(rollout: &str) -> Vec<Event> {
+    rollout
+        .lines()
+        .flat_map(|line| {
+            // Unparseable: the live process may be mid-write.
+            let Ok(v) = serde_json::from_str::<Value>(line) else {
+                return vec![];
+            };
+            if v["type"] != "event_msg" || v["payload"]["type"] != "item_completed" {
+                return vec![];
+            }
+            let item = &v["payload"]["item"];
+            let text = || tool_output(&item["content"]);
+            match item["type"].as_str() {
+                Some("UserMessage") => vec![Event::User {
+                    id: item["client_id"]
+                        .as_str()
+                        .map_or_else(|| str_of(&item["id"]), Into::into),
+                    text: text(),
+                }],
+                Some("AgentMessage") => vec![Event::Text { text: text() }],
+                _ => {
+                    let item = live_item(item);
+                    ["item/started", "item/completed"]
+                        .iter()
+                        .flat_map(|m| {
+                            parse_notification(&json!({"method": m, "params": {"item": item}}))
+                        })
+                        .collect()
+                }
+            }
+        })
+        .collect()
+}
+
+/// A rollout's tool item in the app-server's shape. Anything else comes back as `null`.
+fn live_item(item: &Value) -> Value {
+    let id = &item["id"];
+    match item["type"].as_str() {
+        Some("CommandExecution") => json!({
+            "type": "commandExecution",
+            "id": id,
+            // `command` is `[shell, "-lc", script]`.
+            "commandActions": [{"command": item["command"].as_array().and_then(|c| c.last())}],
+            "aggregatedOutput": item["aggregated_output"],
+            "exitCode": item["exit_code"],
+            "status": item["status"],
+        }),
+        Some("FileChange") => {
+            let changes: Vec<Value> = item["changes"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(path, c)| {
+                    // Added and deleted files carry `content` instead of a diff.
+                    let diff = c.get("unified_diff").unwrap_or(&c["content"]);
+                    json!({"path": path, "kind": {"type": c["type"]}, "diff": diff})
+                })
+                .collect();
+            json!({"type": "fileChange", "id": id, "changes": changes, "status": item["status"]})
+        }
+        // Same field names as live, only the type is cased differently.
+        Some("McpToolCall") => {
+            let mut item = item.clone();
+            item["type"] = "mcpToolCall".into();
+            item
+        }
+        Some("Extension") if item["kind"] == "web.search" => {
+            json!({"type": "webSearch", "id": id, "query": item["query"]})
+        }
+        _ => Value::Null,
+    }
 }
 
 /// A minimal JSON-RPC client over the child's stdio.
@@ -338,6 +439,55 @@ mod tests {
         let item = json!({"type": "dynamicToolCall", "id": "d", "status": "completed",
             "contentItems": [{"type": "inputText", "text": "ok"}]});
         assert_eq!(finished(item), ("ok".into(), false));
+    }
+
+    #[test]
+    fn history_from_a_rollout() {
+        let rollout = r#"{"type":"session_meta","payload":{"id":"s1"}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>"}]}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"i1","client_id":null,"content":[{"type":"text","text":"hi"}]}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"Reasoning","id":"r1"}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"c1","command":["/bin/zsh","-lc","ls"],"aggregated_output":"a.txt","exit_code":0,"status":"completed"}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"FileChange","id":"f1","changes":{"a.txt":{"type":"update","unified_diff":"@@"}},"status":"completed"}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"McpToolCall","id":"m1","server":"s","tool":"t","arguments":{},"result":{"content":[{"type":"text","text":"r"}]},"status":"completed"}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"Extension","kind":"web.search","id":"w1","query":"q"}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","id":"a1","content":[{"type":"Text","text":"one file"}]}}}
+{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"one file"}]}}
+{"type":"event_msg","payload":{"type":"item_comp"#;
+        let started = |id: &str, name: &str, input: Value| Event::ToolStarted {
+            id: id.into(),
+            name: name.into(),
+            input,
+        };
+        let done = |id: &str, output: &str| Event::ToolFinished {
+            id: id.into(),
+            output: output.into(),
+            is_error: false,
+        };
+        assert_eq!(
+            history_from(rollout),
+            vec![
+                Event::User {
+                    id: "i1".into(),
+                    text: "hi".into()
+                },
+                started("c1", "command", json!({"command": "ls"})),
+                done("c1", "a.txt"),
+                started(
+                    "f1",
+                    "file_change",
+                    json!([{"path": "a.txt", "kind": {"type": "update"}, "diff": "@@"}])
+                ),
+                done("f1", "update a.txt"),
+                started("m1", "s/t", json!({})),
+                done("m1", "r"),
+                started("w1", "web_search", json!({"query": "q"})),
+                done("w1", "q"),
+                Event::Text {
+                    text: "one file".into()
+                },
+            ]
+        );
     }
 
     #[test]

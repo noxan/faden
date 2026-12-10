@@ -24,8 +24,8 @@ pub const PORT: u16 = 7777;
 struct Chat {
     info: ChatInfo,
     /// Every event, in order; an event's `seq` is its index + 1.
-    // ponytail: in memory; after a restart a Claude chat reloads it from its transcript, a Codex
-    // chat starts empty. Persist the log itself if that matters.
+    // ponytail: in memory; after a restart a chat reloads it from the harness's transcript.
+    // Persist the log itself if that isn't enough.
     log: Vec<Event>,
     /// Live fan-out to subscribers, as `(seq, event)`.
     live: broadcast::Sender<(u64, Event)>,
@@ -363,14 +363,17 @@ fn start(d: &Daemon, info: ChatInfo, check: bool) -> Result<ChatInfo, String> {
         ..
     } = info.clone();
     // A resumed chat starts with the session's past turns.
-    // ponytail: Claude only; Codex rollouts (~/.codex/sessions) are not imported yet.
-    let log = match (harness, &session) {
-        (Harness::Claude, Some(s)) => claude::history(s).unwrap_or_else(|e| {
+    let log = match &session {
+        Some(s) => match harness {
+            Harness::Claude => claude::history(s),
+            Harness::Codex => codex::history(s),
+        }
+        .unwrap_or_else(|e| {
             vec![Event::Error {
                 message: format!("history not loaded: {e:#}"),
             }]
         }),
-        _ => vec![],
+        None => vec![],
     };
     let (inbox, inbox_rx) = mpsc::channel(32);
     let (live, _) = broadcast::channel(256);
