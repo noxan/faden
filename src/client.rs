@@ -5,6 +5,8 @@ use crate::event::Event;
 use crate::proto::{ClientMsg, Harness, ServerMsg};
 use anyhow::{Context, bail};
 use futures_util::{SinkExt, StreamExt};
+use std::fmt::Display;
+use std::io::{ErrorKind, Write};
 use std::path::PathBuf;
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
@@ -48,11 +50,20 @@ impl Conn {
     }
 }
 
+/// `println!`, except a closed pipe (`faden watch … | head`) ends the process quietly.
+fn out(line: impl Display) {
+    if let Err(e) = writeln!(std::io::stdout(), "{line}") {
+        if e.kind() == ErrorKind::BrokenPipe {
+            std::process::exit(0);
+        }
+        eprintln!("faden: cannot write output: {e}");
+        std::process::exit(1);
+    }
+}
+
 fn print(seq: u64, event: &Event) {
-    println!(
-        "{seq}\t{}",
-        serde_json::to_string(event).expect("serialize")
-    );
+    let json = serde_json::to_string(event).expect("serialize");
+    out(format_args!("{seq}\t{json}"));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -82,7 +93,7 @@ pub async fn new(
     })
     .await?;
     match conn.recv().await? {
-        ServerMsg::Created { chat } => println!("{}", chat.id),
+        ServerMsg::Created { chat } => out(chat.id),
         other => bail!("unexpected reply: {other:?}"),
     }
     Ok(())
@@ -109,7 +120,7 @@ pub async fn ls(port: u16) -> anyhow::Result<()> {
     match conn.recv().await? {
         ServerMsg::Chats { chats } => {
             for c in chats {
-                println!("{}", serde_json::to_string(&c)?);
+                out(serde_json::to_string(&c)?);
             }
         }
         other => bail!("unexpected reply: {other:?}"),
