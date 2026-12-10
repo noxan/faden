@@ -128,6 +128,7 @@ pub async fn run(
     model: Option<String>,
     permission_mode: String,
     cwd: PathBuf,
+    mcp_url: String,
     mut inbox: mpsc::Receiver<Turn>,
     mut emit: impl FnMut(Event),
 ) -> anyhow::Result<()> {
@@ -141,6 +142,14 @@ pub async fn run(
         "stream-json",
         "--permission-mode",
         &permission_mode,
+    ]);
+    // Faden's tools (spawn, notify_parent), allowed without asking.
+    let mcp = serde_json::json!({"mcpServers": {"faden": {"type": "http", "url": mcp_url}}});
+    cmd.args([
+        "--mcp-config",
+        &mcp.to_string(),
+        "--allowedTools",
+        "mcp__faden",
     ]);
     if let Some(s) = &session {
         cmd.args(["--resume", s]);

@@ -3,6 +3,7 @@ mod client;
 mod codex;
 mod daemon;
 mod event;
+mod mcp;
 mod proto;
 
 use clap::{Parser, Subcommand};

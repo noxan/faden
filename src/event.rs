@@ -34,6 +34,11 @@ pub enum Event {
     Error {
         message: String,
     },
+    /// A note from a sub-agent (via `notify_parent`), shown in the parent chat.
+    AgentNote {
+        from: String,
+        text: String,
+    },
     /// The harness process ended; `error` says why if it wasn't a clean shutdown.
     Stopped {
         error: Option<String>,

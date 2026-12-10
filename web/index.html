@@ -64,6 +64,7 @@
     if (e.type === "text") line("", e.text);
     if (e.type === "tool_started") line("tool", `▸ ${e.name} ${JSON.stringify(e.input).slice(0, 200)}`);
     if (e.type === "tool_finished") line(e.is_error ? "tool error" : "tool", e.output.slice(0, 500));
+    if (e.type === "agent_note") line("tool", `↳ sub-agent ${e.from}: ${e.text}`);
     if (e.type === "error") line("error", e.message);
     if (e.type === "turn_completed") line("end", "");
     if (e.type === "stopped") line("error", `stopped${e.error ? ": " + e.error : ""}`);

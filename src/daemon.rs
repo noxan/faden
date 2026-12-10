@@ -10,12 +10,12 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
-use axum::routing::get;
+use axum::routing::{get, post};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tokio::sync::{broadcast, mpsc};
 
@@ -30,13 +30,16 @@ struct Chat {
     live: broadcast::Sender<(u64, Event)>,
     /// Messages waiting for their turn; the runner takes them one at a time.
     inbox: mpsc::Sender<Turn>,
+    /// Non-waking sub-agent notes, prepended to this chat's next message.
+    notes: Vec<String>,
 }
 
 #[derive(Clone)]
-struct Daemon {
+pub struct Daemon {
     chats: Arc<Mutex<HashMap<String, Chat>>>,
-    token: Arc<String>,
+    pub token: Arc<String>,
     settings: Arc<Settings>,
+    port: u16,
 }
 
 /// `~/.faden/settings.json`; every field optional.
@@ -73,8 +76,12 @@ pub async fn serve(port: u16) -> anyhow::Result<()> {
         chats: Default::default(),
         token: Arc::new(load_or_create_token()?),
         settings: Arc::new(load_settings()?),
+        port,
     };
-    let app = Router::new().route("/", get(upgrade)).with_state(daemon);
+    let app = Router::new()
+        .route("/", get(upgrade))
+        .route("/mcp/{chat}", post(crate::mcp::handle))
+        .with_state(daemon);
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
         .await
         .with_context(|| {
@@ -187,21 +194,7 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
             tokio::spawn(forward(d.clone(), chat, after, backlog, live, out.clone()));
             None
         }
-        ClientMsg::Send { chat, id, text } => {
-            let inbox = d.chats.lock().unwrap().get(&chat).map(|c| c.inbox.clone());
-            let Some(inbox) = inbox else {
-                return Some(error(format!("no chat {chat}")));
-            };
-            match inbox.try_send(Turn { id, text }) {
-                Ok(()) => None,
-                Err(mpsc::error::TrySendError::Full(_)) => {
-                    Some(error("queue full (32 messages)".into()))
-                }
-                Err(mpsc::error::TrySendError::Closed(_)) => {
-                    Some(error(format!("chat {chat} is not running")))
-                }
-            }
-        }
+        ClientMsg::Send { chat, id, text } => enqueue(d, &chat, id, text).err().map(error),
     }
 }
 
@@ -290,6 +283,7 @@ fn create(
         log,
         live,
         inbox,
+        notes: vec![],
     };
     {
         // Check and insert under one lock, so two spawns at once can't both pass the limit.
@@ -302,20 +296,145 @@ fn create(
         chats.insert(id.clone(), chat);
     }
 
+    let mcp = format!("http://127.0.0.1:{}/mcp/{id}?token={}", d.port, d.token);
     let d = d.clone();
     tokio::spawn(async move {
         let emit = |ev| record(&d, &id, ev);
         let res = match harness {
             Harness::Claude => {
-                claude::run(session, model, permission_mode, cwd, inbox_rx, emit).await
+                claude::run(session, model, permission_mode, cwd, mcp, inbox_rx, emit).await
             }
-            Harness::Codex => codex::run(session, model, cwd, inbox_rx, emit).await,
+            Harness::Codex => codex::run(session, model, cwd, mcp, inbox_rx, emit).await,
         };
         // ponytail: a dead harness stays dead; restart with resume comes with persistence.
         let error = res.err().map(|e| format!("{e:#}"));
+        if parent.is_some() {
+            let why = error.as_deref().unwrap_or("exited");
+            let _ = notify_parent(&d, &id, &format!("sub-agent stopped: {why}"), false);
+        }
         record(&d, &id, Event::Stopped { error });
     });
     Ok(info)
+}
+
+/// Queue a turn, prefixed with any pending sub-agent notes.
+fn enqueue(d: &Daemon, chat: &str, id: String, text: String) -> Result<(), String> {
+    let mut chats = d.chats.lock().unwrap();
+    let c = chats.get_mut(chat).ok_or(format!("no chat {chat}"))?;
+    let text = match c.notes.is_empty() {
+        true => text,
+        false => format!("{}\n\n{text}", c.notes.join("\n")),
+    };
+    match c.inbox.try_send(Turn { id, text }) {
+        Ok(()) => {
+            c.notes.clear();
+            Ok(())
+        }
+        Err(mpsc::error::TrySendError::Full(_)) => Err("queue full (32 messages)".into()),
+        Err(mpsc::error::TrySendError::Closed(_)) => Err(format!("chat {chat} is not running")),
+    }
+}
+
+/// The `spawn` tool: a sub-agent of `parent` in a fresh worktree of the parent's repo.
+pub fn spawn_subagent(
+    d: &Daemon,
+    parent: &str,
+    task: &str,
+    harness: Harness,
+    model: Option<String>,
+) -> Result<String, String> {
+    if task.trim().is_empty() {
+        return Err("task is empty".into());
+    }
+    let (cwd, mode) = {
+        let chats = d.chats.lock().unwrap();
+        let p = &chats.get(parent).ok_or(format!("no chat {parent}"))?.info;
+        (p.cwd.clone(), p.permission_mode.clone())
+    };
+    let name = random_hex(4);
+    let branch = format!("faden/{name}");
+    let path = worktree(&cwd, &name, &branch)?;
+    let chat = create(
+        d,
+        harness,
+        None,
+        model,
+        mode,
+        path.clone(),
+        Some(parent.into()),
+    )?;
+    let brief = format!(
+        "You are a sub-agent started by Faden chat {parent}. You work in your own git worktree \
+         ({}) on branch {branch}. When your work is ready, commit, push and open a PR with \
+         `gh pr create`; you own that PR. Report to your parent with the `notify_parent` tool \
+         (faden MCP server): wake=true when done, blocked or needing a decision; wake=false for \
+         progress.\n\nTask:\n{task}",
+        path.display()
+    );
+    enqueue(d, &chat.id, random_hex(8), brief)?;
+    Ok(format!(
+        "Started sub-agent {} in {} on branch {branch}. It reports back via notify_parent.",
+        chat.id,
+        path.display()
+    ))
+}
+
+/// `git worktree add` of the repo containing `cwd`, at ~/.faden/workspaces/<name>.
+fn worktree(cwd: &Path, name: &str, branch: &str) -> Result<PathBuf, String> {
+    let git = |dir: &Path, args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output();
+        match out {
+            Ok(o) if o.status.success() => {
+                Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
+            }
+            Ok(o) => Err(format!(
+                "git {}: {}",
+                args[0],
+                String::from_utf8_lossy(&o.stderr).trim()
+            )),
+            Err(e) => Err(format!("cannot run git: {e}")),
+        }
+    };
+    let top = PathBuf::from(git(cwd, &["rev-parse", "--show-toplevel"])?);
+    let home = std::env::home_dir().ok_or("no home dir")?;
+    let path = home.join(".faden/workspaces").join(name);
+    let p = path.to_str().ok_or("non-utf8 path")?;
+    git(&top, &["worktree", "add", "-b", branch, p, "HEAD"])?;
+    Ok(path)
+}
+
+/// The `notify_parent` tool: a note in the parent chat; `wake` also starts a parent turn.
+pub fn notify_parent(d: &Daemon, chat: &str, text: &str, wake: bool) -> Result<String, String> {
+    let parent = {
+        let chats = d.chats.lock().unwrap();
+        let c = chats.get(chat).ok_or(format!("no chat {chat}"))?;
+        c.info.parent.clone().ok_or("this chat has no parent")?
+    };
+    record(
+        d,
+        &parent,
+        Event::AgentNote {
+            from: chat.into(),
+            text: text.into(),
+        },
+    );
+    let msg = format!("[sub-agent {chat}]: {text}");
+    if wake {
+        enqueue(d, &parent, random_hex(8), msg)?;
+        Ok("parent woken".into())
+    } else {
+        let mut chats = d.chats.lock().unwrap();
+        chats
+            .get_mut(&parent)
+            .ok_or("parent is gone")?
+            .notes
+            .push(msg);
+        Ok("parent informed".into())
+    }
 }
 
 /// May `parent` get another sub-agent? Pure, so the limits are easy to test.

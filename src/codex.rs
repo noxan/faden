@@ -153,6 +153,7 @@ pub async fn run(
     session: Option<String>,
     model: Option<String>,
     cwd: PathBuf,
+    mcp_url: String,
     mut inbox: mpsc::Receiver<Turn>,
     mut emit: impl FnMut(Event),
 ) -> anyhow::Result<()> {
@@ -176,17 +177,18 @@ pub async fn run(
         .await?;
     rpc.send(json!({"method": "initialized"})).await?;
 
+    let config = json!({"mcp_servers": {"faden": {"url": mcp_url}}});
     let thread = match &session {
         Some(id) => {
             rpc.call(
                 "thread/resume",
-                json!({"threadId": id, "model": model, "sandbox": SANDBOX, "approvalPolicy": APPROVAL}),
+                json!({"threadId": id, "model": model, "sandbox": SANDBOX, "approvalPolicy": APPROVAL, "config": config}),
                 emit,
             )
             .await?
         }
         None => {
-            rpc.call("thread/start", json!({"cwd": cwd, "model": model, "sandbox": SANDBOX, "approvalPolicy": APPROVAL}), emit)
+            rpc.call("thread/start", json!({"cwd": cwd, "model": model, "sandbox": SANDBOX, "approvalPolicy": APPROVAL, "config": config}), emit)
                 .await?
         }
     };
