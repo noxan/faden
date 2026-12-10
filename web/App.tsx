@@ -28,14 +28,14 @@ function Nav() {
           const row = (c: any, depth: number): React.ReactNode => (
             <Fragment key={c.id}>
               <div
-                className={`chat${isOpen(m, c.id) ? " on" : ""}${c.archived ? " archived" : ""}`}
+                className={`chat${isOpen(m, c.id) ? " on" : ""}${c.archived ? " archived" : ""}${c.waiting ? " waiting" : ""}`}
                 // One 18px step per level: a child's └ sits under its parent's ring, its ring under the name.
                 style={{ paddingLeft: `${28 + Math.max(0, depth - 1) * 18}px` }}
                 title={c.cwd}
                 onClick={() => open(m, c.id)}
               >
                 {depth > 0 && <span className="branch">└</span>}
-                <Dot state={c.archived || !c.running ? "stopped" : c.busy ? "working" : "idle"} />
+                <Dot state={c.archived || !c.running ? "stopped" : c.waiting ? "waiting" : c.busy ? "working" : "idle"} />
                 <span className="label" title={`${c.name}\n${c.cwd}`}>
                   {`${c.name || c.cwd.split("/").pop()} · ${c.harness} · ${c.id}${c.archived ? " (archived)" : c.running ? "" : " (stopped)"}${c.watch ? " (read-only)" : ""}`}
                 </span>

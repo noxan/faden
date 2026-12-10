@@ -1,6 +1,6 @@
 import type { Ev } from "./store";
 
-export const stateOf = (c: any) => (c.archived ? "archived" : !c.running ? "stopped" : c.busy ? "working" : "idle");
+export const stateOf = (c: any) => (c.archived ? "archived" : !c.running ? "stopped" : c.waiting ? "waiting" : c.busy ? "working" : "idle");
 
 // A chat's name as the sidebar shows it: spawned sub-agents are named by their worktree folder.
 const label = (c: any) => c?.name || c?.cwd?.split("/").pop();
