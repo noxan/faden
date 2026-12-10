@@ -184,19 +184,82 @@ function NewChat() {
   );
 }
 
+// The file's bytes as base64, for the JSON message.
+const base64 = (f: File) =>
+  new Promise<string>((done) => {
+    const r = new FileReader();
+    r.onload = () => done((r.result as string).split(",")[1]);
+    r.readAsDataURL(f);
+  });
+const MAX_UPLOAD = 10 << 20; // the daemon refuses more per message
+
 function Compose() {
   const [text, setText] = useState(sessionStorage.getItem("faden.draft") ?? "");
   sessionStorage.setItem("faden.draft", text); // a reload keeps the unsent message
-  const submit = (ev: FormEvent) => {
+  const [files, setFiles] = useState<File[]>([]);
+  const picker = useRef<HTMLInputElement>(null);
+  const add = (list: FileList | null | undefined) => list?.length && setFiles((fs) => [...fs, ...list]);
+  // Files dropped anywhere on the page go with the next message.
+  useEffect(() => {
+    const over = (e: DragEvent) => e.preventDefault();
+    const drop = (e: DragEvent) => {
+      e.preventDefault();
+      add(e.dataTransfer?.files);
+    };
+    addEventListener("dragover", over);
+    addEventListener("drop", drop);
+    return () => {
+      removeEventListener("dragover", over);
+      removeEventListener("drop", drop);
+    };
+  }, []);
+  const submit = async (ev: FormEvent) => {
     ev.preventDefault();
-    if (!s.current?.m.up || !text) return; // offline: keep the draft until the daemon is back
-    send(s.current.m, { type: "send", chat: s.current.id, id: crypto.randomUUID(), text });
+    if (!s.current?.m.up || (!text && !files.length)) return; // offline: keep the draft until the daemon is back
+    if (files.reduce((n, f) => n + f.size, 0) > MAX_UPLOAD) return alert("Files over 10 MB in one message can't be sent.");
+    const { m, id } = s.current;
+    const data = await Promise.all(files.map(async (f) => ({ name: f.name, data: await base64(f) })));
+    send(m, { type: "send", chat: id, id: crypto.randomUUID(), text, files: data });
     setText("");
+    setFiles([]);
   };
   return (
-    <form onSubmit={submit}>
-      <input placeholder={s.current && !s.current.m.up ? `${s.current.m.name} is offline` : "Message"} autoFocus value={text} onChange={(e) => setText(e.target.value)} />
-    </form>
+    <>
+      {files.length > 0 && (
+        <div id="files">
+          {files.map((f, i) => (
+            <span key={i} className="file">
+              {f.name}
+              <button type="button" aria-label={`remove ${f.name}`} onClick={() => setFiles((fs) => fs.filter((_, j) => j !== i))}>
+                ×
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+      <form onSubmit={submit}>
+        <button type="button" id="attach" aria-label="attach files" title="attach files" onClick={() => picker.current!.click()}>
+          +
+        </button>
+        <input
+          ref={picker}
+          type="file"
+          multiple
+          hidden
+          onChange={(e) => {
+            add(e.target.files);
+            e.target.value = ""; // picking the same file again still fires
+          }}
+        />
+        <input
+          placeholder={s.current && !s.current.m.up ? `${s.current.m.name} is offline` : "Message"}
+          autoFocus
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onPaste={(e) => add(e.clipboardData.files)}
+        />
+      </form>
+    </>
   );
 }
 
