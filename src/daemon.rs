@@ -511,7 +511,9 @@ fn start(d: &Daemon, info: ChatInfo, check: bool) -> Result<ChatInfo, String> {
             }
         };
         let emit = |ev| record(&d, &id, ev);
+        // Spawning in a missing folder fails as "No such file", which reads like a missing harness.
         let res = match harness {
+            _ if !cwd.is_dir() => Err(anyhow::anyhow!("folder {} is gone", cwd.display())),
             Harness::Claude => {
                 claude::run(session, model, permission_mode, cwd, mcp, inbox_rx, emit).await
             }
