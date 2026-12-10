@@ -22,15 +22,31 @@
 <main><div id="log"></div><form><input placeholder="Message" autofocus /></form></main>
 <script type="module">
   const params = new URLSearchParams(location.hash.slice(1)); // #token=…&port=…
-  const ws = new WebSocket(`ws://127.0.0.1:${params.get("port") ?? 7777}/?token=${params.get("token")}`);
+  const url = `ws://127.0.0.1:${params.get("port") ?? 7777}/?token=${params.get("token")}`;
+  let ws;
   const send = (msg) => ws.send(JSON.stringify(msg));
   const chats = {}; // chat id → { first: seq of evs[0], evs: [event] }; older pages load on demand
   const PAGE = 100;
   let current = null;
 
-  ws.onopen = () => send({ type: "list" });
-  ws.onclose = () => line("error", "disconnected from the daemon: reload to reconnect");
-  ws.onmessage = ({ data }) => {
+  // Reconnect forever: a restarted daemon brings its chats back under the same ids.
+  function connect() {
+    ws = new WebSocket(url);
+    ws.onopen = () => {
+      document.title = "Faden";
+      for (const id in chats) delete chats[id]; // a new daemon numbers events anew
+      send({ type: "list" });
+      if (current) open(current);
+    };
+    ws.onclose = () => {
+      document.title = "Faden (reconnecting…)";
+      setTimeout(connect, 1000);
+    };
+    ws.onmessage = onMessage;
+  }
+  connect();
+
+  function onMessage({ data }) {
     const msg = JSON.parse(data);
     if (msg.type === "chats") showChats(msg.chats);
     if (msg.type === "created") {
@@ -52,7 +68,7 @@
       c.first = msg.first_seq;
       if (msg.chat === current) redraw(true);
     }
-  };
+  }
 
   function showChats(chats) {
     // Tree: each chat under the chat that spawned it.
