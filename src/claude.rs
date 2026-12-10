@@ -1,7 +1,12 @@
 //! Claude Code adapter: one line of `claude -p --output-format stream-json --verbose` in, events out.
 
 use crate::event::Event;
+use anyhow::{Context, bail};
 use serde_json::Value;
+use std::path::Path;
+use std::process::Stdio;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::Command;
 
 /// Pure mapping of one stdout line. Unknown lines (hooks, rate limits, state changes) yield nothing.
 pub fn parse_line(line: &str) -> Vec<Event> {
@@ -46,14 +51,81 @@ pub fn parse_line(line: &str) -> Vec<Event> {
                 is_error: b["is_error"].as_bool().unwrap_or(false),
             })
             .collect(),
-        (Some("result"), _) if v["is_error"] == true => vec![Event::Error {
-            message: str_of(&v["result"]),
-        }],
-        (Some("result"), _) => vec![Event::TurnCompleted {
-            usage: v.get("usage").cloned(),
-        }],
+        // A turn always ends with TurnCompleted; a failed one is preceded by Error.
+        (Some("result"), subtype) => {
+            let done = Event::TurnCompleted {
+                usage: v.get("usage").cloned(),
+            };
+            if v["is_error"] == true {
+                // `errors` holds the reason (e.g. unknown session); `result` the model's text.
+                let message = match v["errors"].as_array() {
+                    Some(errs) if !errs.is_empty() => {
+                        errs.iter().map(str_of).collect::<Vec<_>>().join("; ")
+                    }
+                    _ => v["result"].as_str().or(subtype).unwrap_or("failed").into(),
+                };
+                vec![Event::Error { message }, done]
+            } else {
+                vec![done]
+            }
+        }
         _ => vec![],
     }
+}
+
+/// Run one turn: start `claude`, send `text`, emit events until the turn completes.
+// ponytail: one process per turn; the daemon keeps it alive across turns (stdin stays open).
+pub async fn run_turn(
+    session: Option<&str>,
+    model: Option<&str>,
+    cwd: &Path,
+    text: &str,
+    mut emit: impl FnMut(Event),
+) -> anyhow::Result<()> {
+    let mut cmd = Command::new("claude");
+    cmd.args([
+        "-p",
+        "--verbose",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+    ]);
+    if let Some(s) = session {
+        cmd.args(["--resume", s]);
+    }
+    if let Some(m) = model {
+        cmd.args(["--model", m]);
+    }
+    let mut child = cmd
+        .current_dir(cwd)
+        // Started from inside Claude Code, these make the child act as a nested session.
+        .env_remove("CLAUDECODE")
+        .env_remove("CLAUDE_CODE_ENTRYPOINT")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .context("could not start `claude`: is Claude Code installed and on PATH?")?;
+
+    let mut stdin = child.stdin.take().expect("piped");
+    let user = serde_json::json!({"type": "user", "message": {"role": "user", "content": text}});
+    stdin.write_all(format!("{user}\n").as_bytes()).await?;
+
+    let mut lines = BufReader::new(child.stdout.take().expect("piped")).lines();
+    while let Some(line) = lines.next_line().await? {
+        for ev in parse_line(&line) {
+            let done = matches!(ev, Event::TurnCompleted { .. });
+            emit(ev);
+            if done {
+                drop(stdin); // EOF tells claude we're done; it exits cleanly
+                child.wait().await?;
+                return Ok(());
+            }
+        }
+    }
+    let status = child.wait().await?;
+    bail!("claude exited ({status}) before the turn finished")
 }
 
 fn str_of(v: &Value) -> String {
@@ -131,12 +203,15 @@ mod tests {
 
     #[test]
     fn failed_result_and_garbage_are_errors() {
-        let failed = r#"{"type":"result","subtype":"error_during_execution","is_error":true,"result":"boom"}"#;
+        let failed = r#"{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["boom"]}"#;
         assert_eq!(
             parse_line(failed),
-            vec![Event::Error {
-                message: "boom".into()
-            }]
+            vec![
+                Event::Error {
+                    message: "boom".into()
+                },
+                Event::TurnCompleted { usage: None }
+            ]
         );
         assert!(matches!(parse_line("not json")[..], [Event::Error { .. }]));
     }
