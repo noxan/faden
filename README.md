@@ -8,4 +8,4 @@ Run coding agents (Claude Code, Codex) on your machines, together.
     cargo run -- send <chat> "hello"
     cargo run -- watch <chat>
 
-Web: `bun web/index.html`, then open `http://localhost:3000/#token=$(cat ~/.faden/token)`.
+Web: `bun install` once, then `bun dev`, then open `http://localhost:3000/#token=$(cat ~/.faden/token)`.
