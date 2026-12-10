@@ -1,4 +1,4 @@
-import { FormEvent, Fragment, memo, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { FormEvent, Fragment, memo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { marked } from "marked";
 import DOMPurify from "dompurify";
 import { type Ev, PAGE, getVersion, isOpen, machines, open, s, send, subscribe } from "./store";
@@ -126,9 +126,18 @@ export function App() {
   useSyncExternalStore(subscribe, getVersion);
   const down = machines.filter((m) => !m.up).map((m) => m.name);
   document.title = down.length ? `Faden (reconnecting ${down.join(", ")}…)` : "Faden";
+  // The sidebar is resizable (CSS resize); remember the width the user dragged it to.
+  const nav = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const el = nav.current!;
+    el.style.width = localStorage.getItem("faden.nav") ?? "";
+    const ro = new ResizeObserver(() => localStorage.setItem("faden.nav", el.style.width));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
   return (
     <>
-      <nav>
+      <nav ref={nav}>
         <NewChat />
         <Nav />
       </nav>
