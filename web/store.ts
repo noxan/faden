@@ -80,7 +80,7 @@ function connect(m: Machine) {
   m.ws.onmessage = ({ data }) => onMessage(m, JSON.parse(data));
 }
 machines.forEach(connect);
-import.meta.hot?.dispose(() => {
+import.meta.hot.dispose(() => {
   alive = false;
   machines.forEach((m) => m.ws?.close());
 });
