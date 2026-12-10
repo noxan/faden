@@ -522,11 +522,13 @@ function Compose() {
     const { m, id } = s.current!;
     return (
       <div className="banner">
-        {info.running ? `Runs in a terminal on ${m.name}; read-only here.` : `Its terminal on ${m.name} has closed.`}
+        {info.conductor
+          ? info.running ? `Runs in Conductor on ${m.name}; read-only here.` : `Closed in Conductor on ${m.name}.`
+          : info.running ? `Runs in a terminal on ${m.name}; read-only here.` : `Its terminal on ${m.name} has closed.`}
         {/* Reveal acts on the daemon's screen; only the first machine is this one. */}
-        {m === machines[0] && (
+        {m === machines[0] && (info.running || !info.conductor) && (
           <button disabled={!m.up} onClick={() => send(m, { type: "reveal", chat: id })}>
-            {info.running ? "Show terminal" : "Open in terminal"}
+            {info.conductor ? "Show Conductor" : info.running ? "Show terminal" : "Open in terminal"}
           </button>
         )}
         {!info.running && (
