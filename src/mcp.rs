@@ -1,7 +1,7 @@
 //! Faden's tools for agents, as a minimal MCP server (JSON-RPC over HTTP POST, JSON replies).
 //! Every chat's harness is started with `http://127.0.0.1:<port>/mcp/<chat>?token=…`.
 
-use crate::daemon::{Daemon, notify_parent, spawn_subagent};
+use crate::daemon::{Daemon, notify_parent, request_approval, spawn_subagent};
 use crate::proto::Harness;
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -38,6 +38,9 @@ pub async fn handle(
         }),
         "ping" => json!({}),
         "tools/list" => json!({"tools": tools()}),
+        "tools/call" if params["name"] == "approve" => {
+            approve(&d, &chat, &params["arguments"]).await
+        }
         "tools/call" => call(&d, &chat, &params["name"], &params["arguments"]),
         other => {
             let error = json!({"code": -32601, "message": format!("unknown method {other}")});
@@ -49,6 +52,15 @@ pub async fn handle(
 
 fn tools() -> Value {
     json!([
+        {
+            "name": "approve",
+            "description": "Claude Code's permission prompt tool: asks the human. Not for agents to call.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"tool_name": {"type": "string"}, "input": {"type": "object"}},
+                "required": ["tool_name", "input"]
+            }
+        },
         {
             "name": "spawn",
             "description": "Start a sub-agent: a separate Faden chat in its own git worktree and branch, \
@@ -83,6 +95,23 @@ fn tools() -> Value {
     ])
 }
 
+/// `--permission-prompt-tool`: block until the human answers.
+// ponytail: one plain JSON reply after up to 10 min, no SSE progress.
+async fn approve(d: &Daemon, chat: &str, args: &Value) -> Value {
+    let tool = args["tool_name"].as_str().unwrap_or_default().to_string();
+    let input = args["input"].clone();
+    let allow = request_approval(d, chat, tool, input.clone()).await;
+    json!({"content": [{"type": "text", "text": decision(allow, input).to_string()}]})
+}
+
+/// The answer shape Claude Code expects from a permission prompt tool.
+fn decision(allow: bool, input: Value) -> Value {
+    match allow {
+        true => json!({"behavior": "allow", "updatedInput": input}),
+        false => json!({"behavior": "deny", "message": "denied by the user in Faden"}),
+    }
+}
+
 fn call(d: &Daemon, chat: &str, name: &Value, args: &Value) -> Value {
     let res = match name.as_str().unwrap_or_default() {
         "spawn" => {
@@ -106,4 +135,19 @@ fn call(d: &Daemon, chat: &str, name: &Value, args: &Value) -> Value {
         Err(e) => (e, true),
     };
     json!({"content": [{"type": "text", "text": text}], "isError": is_error})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn permission_decisions() {
+        let input = json!({"command": "ls"});
+        assert_eq!(
+            decision(true, input.clone()),
+            json!({"behavior": "allow", "updatedInput": {"command": "ls"}})
+        );
+        assert_eq!(decision(false, input)["behavior"], "deny");
+    }
 }

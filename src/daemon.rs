@@ -12,14 +12,18 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::{get, post};
 use serde::Deserialize;
+use serde_json::Value;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use tokio::sync::{broadcast, mpsc};
+use std::time::Duration;
+use tokio::sync::{broadcast, mpsc, oneshot};
 
 pub const PORT: u16 = 7777;
+/// An unanswered approval counts as denied after this.
+const APPROVAL_TIMEOUT: Duration = Duration::from_secs(600);
 
 struct Chat {
     info: ChatInfo,
@@ -35,6 +39,8 @@ struct Chat {
     notes: Vec<String>,
     /// A turn is running (between its User event and TurnCompleted).
     busy: bool,
+    /// Approvals waiting for a human, by approval id.
+    approvals: HashMap<String, oneshot::Sender<bool>>,
 }
 
 #[derive(Clone)]
@@ -110,7 +116,7 @@ async fn bind(port: u16, replace: bool) -> anyhow::Result<tokio::net::TcpListene
                     eprintln!("faden: waiting for the running daemon to finish its turns…");
                     asked = true;
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                tokio::time::sleep(Duration::from_millis(300)).await;
             }
             Err(e) => {
                 return Err(e).with_context(|| {
@@ -125,17 +131,14 @@ async fn bind(port: u16, replace: bool) -> anyhow::Result<tokio::net::TcpListene
 async fn drain(d: Daemon) {
     d.draining.store(true, std::sync::atomic::Ordering::SeqCst);
     loop {
-        let idle = d
-            .chats
-            .lock()
-            .unwrap()
-            .values()
-            .all(|c| !c.busy && c.inbox.capacity() == c.inbox.max_capacity());
+        let idle = d.chats.lock().unwrap().values().all(|c| {
+            !c.busy && c.approvals.is_empty() && c.inbox.capacity() == c.inbox.max_capacity()
+        });
         if idle {
             eprintln!("faden: idle, exiting for the new daemon");
             std::process::exit(0);
         }
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
     }
 }
 
@@ -265,6 +268,7 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
                 events: c.log[start..end].to_vec(),
             })
         }
+        ClientMsg::Approve { chat, id, allow } => approve(d, &chat, &id, allow).err().map(error),
         ClientMsg::Shutdown => {
             tokio::spawn(drain(d.clone()));
             None
@@ -384,6 +388,7 @@ fn start(d: &Daemon, info: ChatInfo, check: bool) -> Result<ChatInfo, String> {
         inbox,
         notes: vec![],
         busy: false,
+        approvals: HashMap::new(),
     };
     {
         // Check and insert under one lock, so two spawns at once can't both pass the limit.
@@ -561,6 +566,61 @@ pub fn notify_parent(d: &Daemon, chat: &str, text: &str, wake: bool) -> Result<S
     }
 }
 
+/// Show an approval card in `chat` and wait for the human's answer. No answer means deny.
+pub async fn request_approval(d: &Daemon, chat: &str, tool: String, input: Value) -> bool {
+    let id = random_hex(8);
+    let (tx, rx) = oneshot::channel();
+    match d.chats.lock().unwrap().get_mut(chat) {
+        Some(c) => c.approvals.insert(id.clone(), tx),
+        None => return false,
+    };
+    // Also resolves the card if this future is dropped: the harness gave up on the call.
+    let mut pending = Pending {
+        d,
+        chat,
+        id: id.clone(),
+        allow: false,
+    };
+    record(d, chat, Event::ApprovalRequested { id, tool, input });
+    match tokio::time::timeout(APPROVAL_TIMEOUT, rx).await {
+        Ok(answer) => pending.allow = answer.unwrap_or(false),
+        Err(_) => record(
+            d,
+            chat,
+            Event::Error {
+                message: "approval timed out after 10 minutes: denied".into(),
+            },
+        ),
+    }
+    pending.allow
+}
+
+struct Pending<'a> {
+    d: &'a Daemon,
+    chat: &'a str,
+    id: String,
+    allow: bool,
+}
+
+impl Drop for Pending<'_> {
+    fn drop(&mut self) {
+        if let Some(c) = self.d.chats.lock().unwrap().get_mut(self.chat) {
+            c.approvals.remove(&self.id);
+        }
+        let (id, allow) = (self.id.clone(), self.allow);
+        record(self.d, self.chat, Event::ApprovalResolved { id, allow });
+    }
+}
+
+/// Answer one pending approval; each id can be answered once.
+fn approve(d: &Daemon, chat: &str, id: &str, allow: bool) -> Result<(), String> {
+    let mut chats = d.chats.lock().unwrap();
+    let c = chats.get_mut(chat).ok_or(format!("no chat {chat}"))?;
+    let tx = c.approvals.remove(id);
+    tx.and_then(|tx| tx.send(allow).ok())
+        .ok_or(format!("no pending approval {id} (already answered?)"))
+}
+
 /// May `parent` get another sub-agent? Pure, so the limits are easy to test.
 fn check_spawn(chats: &HashMap<&str, &ChatInfo>, parent: &str, s: &Settings) -> Result<(), String> {
     let mut depth = 1; // the new chat's level below its top-level ancestor
@@ -736,6 +796,45 @@ mod tests {
                 .unwrap_err()
                 .contains("max_subagents")
         );
+    }
+
+    #[tokio::test]
+    async fn approval_is_answered_once() {
+        let d = Daemon {
+            chats: Default::default(),
+            token: Default::default(),
+            settings: Default::default(),
+            port: 0,
+            draining: Default::default(),
+            changed: broadcast::channel(1).0,
+        };
+        let (live, mut events) = broadcast::channel(8);
+        let chat = Chat {
+            info: info("a", None, true),
+            log: vec![],
+            live,
+            inbox: mpsc::channel(1).0,
+            notes: vec![],
+            busy: false,
+            approvals: HashMap::new(),
+        };
+        d.chats.lock().unwrap().insert("a".into(), chat);
+        let human = async {
+            let (_, Event::ApprovalRequested { id, .. }) = events.recv().await.unwrap() else {
+                panic!("expected a request");
+            };
+            assert_eq!(approve(&d, "a", &id, true), Ok(()));
+            assert!(approve(&d, "a", &id, false).is_err()); // already answered
+            assert!(approve(&d, "a", "nope", true).is_err());
+        };
+        let ask = request_approval(&d, "a", "Bash".into(), Value::Null);
+        let (allowed, ()) = tokio::join!(ask, human);
+        assert!(allowed);
+        let log = &d.chats.lock().unwrap()["a"].log;
+        assert!(matches!(
+            log.last(),
+            Some(Event::ApprovalResolved { allow: true, .. })
+        ));
     }
 
     #[test]
