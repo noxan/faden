@@ -62,6 +62,8 @@ pub enum ClientMsg {
         before_seq: u64,
         limit: u64,
     },
+    /// Exit once no turn is running; new messages are refused meanwhile.
+    Shutdown,
     /// Queue a message; turns run one at a time in order.
     Send {
         chat: String,

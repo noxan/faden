@@ -33,6 +33,8 @@ struct Chat {
     inbox: mpsc::Sender<Turn>,
     /// Non-waking sub-agent notes, prepended to this chat's next message.
     notes: Vec<String>,
+    /// A turn is running (between its User event and TurnCompleted).
+    busy: bool,
 }
 
 #[derive(Clone)]
@@ -41,6 +43,8 @@ pub struct Daemon {
     pub token: Arc<String>,
     settings: Arc<Settings>,
     port: u16,
+    /// Set by `Shutdown`: refuse new turns, exit when idle.
+    draining: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// `~/.faden/settings.json`; every field optional.
@@ -72,26 +76,64 @@ fn load_settings() -> anyhow::Result<Settings> {
     }
 }
 
-pub async fn serve(port: u16) -> anyhow::Result<()> {
+pub async fn serve(port: u16, replace: bool) -> anyhow::Result<()> {
     let daemon = Daemon {
         chats: Default::default(),
         token: Arc::new(load_or_create_token()?),
         settings: Arc::new(load_settings()?),
         port,
+        draining: Default::default(),
     };
     let app = Router::new()
         .route("/", get(upgrade))
         .route("/mcp/{chat}", post(crate::mcp::handle))
         .with_state(daemon.clone());
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
-        .await
-        .with_context(|| {
-            format!("cannot listen on 127.0.0.1:{port}: is another daemon running?")
-        })?;
+    let listener = bind(port, replace).await?;
     restore(&daemon)?; // after binding: a second daemon must not start the same agents
     eprintln!("faden: listening on ws://127.0.0.1:{port}");
     axum::serve(listener, app).await?;
     Ok(())
+}
+
+/// Bind the port; with `replace`, ask the daemon holding it to exit and wait until it has.
+async fn bind(port: u16, replace: bool) -> anyhow::Result<tokio::net::TcpListener> {
+    let mut asked = false;
+    loop {
+        match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+            Ok(l) => return Ok(l),
+            Err(e) if replace && e.kind() == std::io::ErrorKind::AddrInUse => {
+                if !asked {
+                    crate::client::shutdown(port).await?;
+                    eprintln!("faden: waiting for the running daemon to finish its turns…");
+                    asked = true;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            }
+            Err(e) => {
+                return Err(e).with_context(|| {
+                    format!("cannot listen on 127.0.0.1:{port} (running daemon? use --replace)")
+                });
+            }
+        }
+    }
+}
+
+/// Exit once every chat is idle with an empty queue. Harnesses exit when our pipes close.
+async fn drain(d: Daemon) {
+    d.draining.store(true, std::sync::atomic::Ordering::SeqCst);
+    loop {
+        let idle = d
+            .chats
+            .lock()
+            .unwrap()
+            .values()
+            .all(|c| !c.busy && c.inbox.capacity() == c.inbox.max_capacity());
+        if idle {
+            eprintln!("faden: idle, exiting for the new daemon");
+            std::process::exit(0);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    }
 }
 
 #[derive(Deserialize)]
@@ -222,6 +264,10 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
                 events: c.log[start..end].to_vec(),
             })
         }
+        ClientMsg::Shutdown => {
+            tokio::spawn(drain(d.clone()));
+            None
+        }
         ClientMsg::Send { chat, id, text } => enqueue(d, &chat, id, text).err().map(error),
     }
 }
@@ -333,6 +379,7 @@ fn start(d: &Daemon, info: ChatInfo, check: bool) -> Result<ChatInfo, String> {
         live,
         inbox,
         notes: vec![],
+        busy: false,
     };
     {
         // Check and insert under one lock, so two spawns at once can't both pass the limit.
@@ -369,6 +416,9 @@ fn start(d: &Daemon, info: ChatInfo, check: bool) -> Result<ChatInfo, String> {
 
 /// Queue a turn, prefixed with any pending sub-agent notes.
 fn enqueue(d: &Daemon, chat: &str, id: String, text: String) -> Result<(), String> {
+    if d.draining.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err("the daemon is restarting; send again in a few seconds".into());
+    }
     let mut chats = d.chats.lock().unwrap();
     let c = chats.get_mut(chat).ok_or(format!("no chat {chat}"))?;
     let text = match c.notes.is_empty() {
@@ -521,7 +571,12 @@ fn record(d: &Daemon, chat: &str, event: Event) {
         .get_mut(chat)
         .expect("chat exists while its runner does");
     match &event {
-        Event::Stopped { .. } => c.info.running = false,
+        Event::User { .. } => c.busy = true,
+        Event::TurnCompleted { .. } => c.busy = false,
+        Event::Stopped { .. } => {
+            c.info.running = false;
+            c.busy = false;
+        }
         Event::SessionStarted { session_id } if c.info.session.as_ref() != Some(session_id) => {
             c.info.session = Some(session_id.clone());
             let seq = c.log.len() as u64 + 1;

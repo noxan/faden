@@ -23,7 +23,11 @@ struct Cli {
 #[derive(Subcommand)]
 enum Cmd {
     /// Run the daemon: owns agent processes; clients connect over a local WebSocket.
-    Serve,
+    Serve {
+        /// Take over from a running daemon once its turns finish; its chats resume here.
+        #[arg(long)]
+        replace: bool,
+    },
     /// Start a chat (one harness process) and print its id.
     New {
         harness: Harness,
@@ -59,7 +63,7 @@ async fn main() {
     let cli = Cli::parse();
     let port = cli.port;
     let res = match cli.cmd {
-        Cmd::Serve => daemon::serve(port).await,
+        Cmd::Serve { replace } => daemon::serve(port, replace).await,
         Cmd::New {
             harness,
             session,
