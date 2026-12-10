@@ -158,15 +158,13 @@ function NewChat() {
   const [cwd, setCwd] = useState(localStorage.getItem("faden.cwd") ?? "");
   const [machine, setMachine] = useState(Math.min(+(localStorage.getItem("faden.machine") ?? 0), machines.length - 1));
   const [harness, setHarness] = useState(localStorage.getItem("faden.harness") ?? "claude");
-  const [name, setName] = useState("");
   const submit = (ev: FormEvent) => {
     ev.preventDefault();
     const dir = cwd.trim();
     localStorage.setItem("faden.cwd", dir);
     localStorage.setItem("faden.machine", String(machine));
     localStorage.setItem("faden.harness", harness);
-    send(machines[machine], { type: "create", harness, name: name.trim(), session: null, model: null, permission_mode: "auto", cwd: dir });
-    setName("");
+    send(machines[machine], { type: "create", harness, session: null, model: null, permission_mode: "auto", cwd: dir });
   };
   return (
     <form id="new" onSubmit={submit}>
@@ -177,7 +175,6 @@ function NewChat() {
         <option>claude</option>
         <option>codex</option>
       </select>
-      <input placeholder="name (optional)" value={name} onChange={(e) => setName(e.target.value)} />
       <input placeholder="/absolute/folder" required value={cwd} onChange={(e) => setCwd(e.target.value)} />
       <button disabled={!machines[machine].up}>New chat</button>
     </form>
