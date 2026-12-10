@@ -165,8 +165,16 @@ pub async fn run(
         .open(mcp_file)
         .and_then(|mut f| f.write_all(mcp.to_string().as_bytes()))
         .with_context(|| format!("cannot write {}", mcp_file.display()))?;
+    // ponytail: a speed bump, not a boundary. The Read tool and plain `cat` are refused; any
+    // script still reads the token. Real isolation needs Claude's sandbox or another uid.
+    let deny = serde_json::json!({"permissions": {"deny": [
+        "Read(~/.faden/token)",
+        "Read(~/.faden/*/mcp/**)",
+    ]}});
     cmd.arg("--mcp-config").arg(mcp_file);
     cmd.args([
+        "--settings",
+        &deny.to_string(),
         // Not the whole server: `approve` is for Claude Code's own permission prompts.
         "--allowedTools",
         "mcp__faden__spawn,mcp__faden__notify_parent",
