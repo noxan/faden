@@ -29,13 +29,15 @@ test("todos link sub-agents by id or name; the rest stay listed", () => {
     { id: "2", name: "fix", parent: "p" },
     { id: "3", name: "docs", parent: "p" },
     { id: "4", name: "idle", parent: "p" },
+    { id: "5", name: "", cwd: "/w/spike", parent: "p" },
   ];
   const todos = [
     { title: "a", status: "running" as const, agent: "fix" },
     { title: "b", status: "done" as const, agent: "3" },
     { title: "c", status: "open" as const, agent: "nobody" },
+    { title: "d", status: "done" as const, agent: "spike" },
   ];
   const { items, others } = todoRows(todos, board([], list, "p"), list);
-  expect(items.map((t) => t.sub?.id)).toEqual(["2", "3", undefined]);
+  expect(items.map((t) => t.sub?.id)).toEqual(["2", "3", undefined, "5"]);
   expect(others.map((r) => r.id)).toEqual(["4", "1"]);
 });

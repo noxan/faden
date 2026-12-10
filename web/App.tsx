@@ -290,47 +290,44 @@ function Board() {
       <summary>
         {[todos.length && `Todos (${open}/${todos.length})`, rows.length && `Sub-agents (${rows.length})`].filter(Boolean).join(" · ")}
       </summary>
-      {items.length > 0 && (
-        <table className="todos">
-          <thead>
-            <tr><th>#</th><th>Todo</th><th>Agent</th><th>Status</th></tr>
-          </thead>
-          <tbody>
-            {items.map((t, i) => (
-              <tr key={i} className={t.status === "done" ? "done" : undefined}>
-                <td>{i + 1}</td>
-                <td title={t.note ? `${t.title}\n${t.note}` : t.title}>
-                  {t.title}
-                  {t.note && <span className="note">{` · ${t.note}`}</span>}
-                </td>
-                <td>{t.sub ? name(t.sub.id) : (t.agent ?? "—")}</td>
-                <td>
-                  {t.status}
-                  {t.sub?.attention && <button className="text" onClick={() => showReport(t.sub!.id)}><b> · needs you</b></button>}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-      {others.length > 0 && <table>
+      {/* One table: the todos, then sub-agents no todo names, so finished agents stay in it. */}
+      <table className="todos">
         <thead>
-          <tr><th>Name</th><th>Task</th><th>State</th><th>Latest report</th></tr>
+          <tr><th>#</th><th>Todo</th><th>Agent</th><th>Status</th></tr>
         </thead>
         <tbody>
+          {items.map((t, i) => (
+            <tr key={i} className={t.status === "done" ? "done" : undefined}>
+              <td>{i + 1}</td>
+              <td title={t.note ? `${t.title}\n${t.note}` : t.title}>
+                {t.title}
+                {t.note && <span className="note">{` · ${t.note}`}</span>}
+              </td>
+              <td>{t.sub ? name(t.sub.id) : (t.agent ?? "—")}</td>
+              <td>
+                {t.status}
+                {t.sub?.attention && <button className="text" onClick={() => showReport(t.sub!.id)}><b> · needs you</b></button>}
+              </td>
+            </tr>
+          ))}
           {others.map((r) => (
             <tr key={r.id} className={r.state === "archived" ? "archived" : undefined}>
+              <td />
+              <td title={r.report ? `${r.task ?? ""}\n${r.report}` : r.task}>
+                {r.task ?? "—"}
+                {r.report !== undefined && (
+                  <button className="text note" onClick={() => showReport(r.id)}>{` · ${r.report}`}</button>
+                )}
+              </td>
               <td>{name(r.id)}</td>
-              <td title={r.task}>{r.task ?? "—"}</td>
-              <td>{r.state}</td>
-              <td title={r.report}>
-                {r.attention && <b>needs you · </b>}
-                {r.report === undefined ? "—" : <button className="text" onClick={() => showReport(r.id)}>{r.report}</button>}
+              <td>
+                {r.state}
+                {r.attention && <b> · needs you</b>}
               </td>
             </tr>
           ))}
         </tbody>
-      </table>}
+      </table>
     </details>
   );
 }

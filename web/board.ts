@@ -2,6 +2,9 @@ import type { Ev } from "./store";
 
 export const stateOf = (c: any) => (c.archived ? "archived" : !c.running ? "stopped" : c.busy ? "working" : "idle");
 
+// A chat's name as the sidebar shows it: spawned sub-agents are named by their worktree folder.
+const label = (c: any) => c?.name || c?.cwd?.split("/").pop();
+
 const firstLine = (t: string) => t.trim().split("\n")[0];
 
 export type Todo = { title: string; status: "open" | "running" | "waiting" | "done"; agent?: string; note?: string };
@@ -11,7 +14,7 @@ export type Todo = { title: string; status: "open" | "running" | "waiting" | "do
 export function todoRows(todos: Todo[], rows: ReturnType<typeof board>, list: any[]) {
   const items = todos.map((t) => ({
     ...t,
-    sub: rows.find((r) => r.id === t.agent) ?? rows.find((r) => list.find((c) => c.id === r.id)?.name === t.agent),
+    sub: rows.find((r) => r.id === t.agent) ?? rows.find((r) => label(list.find((c) => c.id === r.id)) === t.agent),
   }));
   return { items, others: rows.filter((r) => !items.some((t) => t.sub === r)) };
 }
