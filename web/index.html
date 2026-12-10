@@ -17,6 +17,8 @@
   form { display: flex; } input { flex: 1; padding: 10px; font: inherit; }
   #new { flex-wrap: wrap; gap: 4px; padding: 8px; border-bottom: 1px solid #ddd; }
   #new input { padding: 4px; min-width: 0; }
+  .md { white-space: normal; } .md pre { background: #f6f6f6; padding: 8px; overflow: auto; }
+  .md code { font-size: 13px; } .md table { border-collapse: collapse; } .md td, .md th { border: 1px solid #ddd; padding: 2px 6px; }
 </style>
 <nav>
   <form id="new"><select id="machine"></select><select id="harness"><option>claude</option><option>codex</option></select><input placeholder="/absolute/folder" required /><button>New chat</button></form>
@@ -24,6 +26,8 @@
 </nav>
 <main><div id="log"></div><form><input placeholder="Message" autofocus /></form></main>
 <script type="module">
+  import { marked } from "https://esm.sh/marked@15";
+  import DOMPurify from "https://esm.sh/dompurify@3";
   // One connection per machine's daemon; each daemon only knows its own chats.
   const params = new URLSearchParams(location.hash.slice(1));
   const spec = params.get("d") ?? `local:${params.get("port") ?? 7777}:${params.get("token")}`;
@@ -144,7 +148,7 @@
 
   function render(e) {
     if (e.type === "user") line("user", e.text);
-    if (e.type === "text") line("", e.text);
+    if (e.type === "text") line("md", e.text);
     if (e.type === "tool_started") line("tool", `▸ ${e.name} ${JSON.stringify(e.input).slice(0, 200)}`);
     if (e.type === "tool_finished") line(e.is_error ? "tool error" : "tool", e.output.slice(0, 500));
     if (e.type === "agent_note") line("tool", `↳ sub-agent ${e.from}: ${e.text}`);
@@ -157,7 +161,9 @@
     const log = document.getElementById("log");
     const el = log.appendChild(document.createElement("div"));
     el.className = cls;
-    el.textContent = text; // never innerHTML: agent output is untrusted
+    // Agent output is untrusted: markdown only through DOMPurify, everything else as plain text.
+    if (cls === "md") el.innerHTML = DOMPurify.sanitize(marked.parse(text));
+    else el.textContent = text;
     log.scrollTop = log.scrollHeight;
   }
 
