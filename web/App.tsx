@@ -34,9 +34,28 @@ function Nav() {
   );
 }
 
+// The whole input, never cut off: the human must see what they allow.
+function Approval({ e, allowed }: { e: Ev; allowed?: boolean }) {
+  const answer = (allow: boolean) => send(s.current!.m, { type: "approve", chat: s.current!.id, id: e.id, allow });
+  return (
+    <div className="approval">
+      {`Agent wants to: ${e.tool} ${JSON.stringify(e.input, null, 2)}`}
+      <div>
+        {allowed === undefined ? (
+          <>
+            <button onClick={() => answer(true)}>Allow</button>
+            <button onClick={() => answer(false)}>Deny</button>
+          </>
+        ) : allowed ? "✓ Allowed" : "✗ Denied"}
+      </div>
+    </div>
+  );
+}
+
 // memo: events never change, so markdown is parsed and sanitized once per event, not per rerender.
-const Event = memo(function Event({ e }: { e: Ev }) {
+const Event = memo(function Event({ e, allowed }: { e: Ev; allowed?: boolean }) {
   switch (e.type) {
+    case "approval_requested": return <Approval e={e} allowed={allowed} />;
     case "user": return <div className="user">{e.text}</div>;
     // Agent output is untrusted: markdown only through DOMPurify, everything else as plain text.
     case "text":
@@ -60,6 +79,10 @@ function Log() {
     log.scrollTop = s.keepFromBottom !== null ? log.scrollHeight - s.keepFromBottom : log.scrollHeight;
     s.keepFromBottom = null;
   });
+  // Outcomes show inside their request's card.
+  const outcomes = new Map<string, boolean>(
+    c?.evs.filter((e) => e.type === "approval_resolved").map((e) => [e.id, e.allow]),
+  );
   return (
     <div id="log" ref={ref}>
       {c && c.first !== null && c.first > 1 && (
@@ -70,7 +93,7 @@ function Log() {
           {`Load earlier (${c.first - 1} more)`}
         </div>
       )}
-      {c?.evs.map((e, i) => <Event key={c.first! + i} e={e} />)}
+      {c?.evs.map((e, i) => <Event key={c.first! + i} e={e} allowed={outcomes.get(e.id)} />)}
       {s.notes.map((n, i) => <div key={`n${i}`} className={n.cls}>{n.text}</div>)}
     </div>
   );
