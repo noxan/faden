@@ -1,7 +1,7 @@
 //! `faden serve`: owns harness processes and their event logs. Clients talk to it over a
 //! WebSocket on 127.0.0.1; a browser closing or a CLI exiting never touches a running agent.
 
-use crate::event::{Event, Todo};
+use crate::event::{Event, Todo, TodoOp};
 use crate::proto::{ChatInfo, ClientMsg, Harness, ServerMsg, Turn, Upload, sub_agent_line};
 use crate::{claude, codex};
 use anyhow::Context;
@@ -40,7 +40,16 @@ struct Queue {
     turns: Vec<Turn>,
     /// Non-waking sub-agent notes, prepended to this chat's next message.
     notes: Vec<String>,
+    /// A human edited the todo list and the agent hasn't seen it yet: its next `todos` call is
+    /// refused with the current list. Cleared only by that refusal, so even an agent that
+    /// ignored the note can't overwrite the edit.
+    #[serde(default)]
+    todos_unseen: bool,
 }
+
+/// How the agent's note about board edits starts; later edits append to the one note.
+const TODO_NOTE: &str =
+    "[faden]: the human edited your todo list (keep their changes when you next call todos): ";
 
 struct Chat {
     info: ChatInfo,
@@ -500,6 +509,7 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
         ClientMsg::Hold { chat, id } => hold(d, &chat, &id).err().map(error),
         ClientMsg::Edit { chat, id, text } => edit(d, &chat, &id, text).err().map(error),
         ClientMsg::Unqueue { chat, id } => unqueue(d, &chat, &id).err().map(error),
+        ClientMsg::EditTodo { chat, op } => edit_todo(d, &chat, &op).err().map(error),
     }
 }
 
@@ -1088,16 +1098,78 @@ pub fn notify_parent(
     }
 }
 
-/// The `todos` tool: replace `chat`'s todo list.
+/// The list rides along in every chat listing, so keep it a todo list.
+const MAX_TODOS: usize = 100;
+
+/// The `todos` tool: replace `chat`'s todo list, unless a human edited it since the agent last
+/// saw it. Checked and written under one lock, so no board edit falls between.
 pub fn set_todos(d: &Daemon, chat: &str, items: Value) -> Result<String, String> {
     let items: Vec<Todo> = serde_json::from_value(items).map_err(|e| format!("bad items: {e}"))?;
-    // The list rides along in every chat listing, so keep it a todo list.
-    if items.len() > 100 {
+    if items.len() > MAX_TODOS {
         return Err("too many items (max 100): drop finished ones".into());
     }
     let n = items.len();
-    record(d, chat, Event::Todos { items });
+    let mut chats = d.chats.lock().unwrap();
+    let c = chats.get_mut(chat).ok_or(format!("no chat {chat}"))?;
+    if c.queue.todos_unseen {
+        c.queue.todos_unseen = false;
+        save_queue(&queue_path(d.port, chat), &c.queue);
+        return Err(stale_todos(&c.info.todos));
+    }
+    write_todos(d, &mut chats, chat, items, None);
     Ok(format!("saved {n} items"))
+}
+
+/// The refusal of an agent write that would overwrite a human's edit.
+fn stale_todos(current: &[Todo]) -> String {
+    format!(
+        "not saved: the human edited your todo list since you last saw it. It is now:\n{}\n\
+        Merge your changes into it and call todos again.",
+        serde_json::to_string(current).expect("serialize todos")
+    )
+}
+
+/// A human's board edit: applied to the current list, logged, and noted for the agent.
+fn edit_todo(d: &Daemon, chat: &str, op: &TodoOp) -> Result<(), String> {
+    let mut chats = d.chats.lock().unwrap();
+    let c = chats.get_mut(chat).ok_or(format!("no chat {chat}"))?;
+    // Its agent would never get the note.
+    if c.info.archived || c.info.watch || !c.info.running {
+        return Err(format!(
+            "chat {chat} is not running; its todos are read-only"
+        ));
+    }
+    let mut items = c.info.todos.clone();
+    let what = op.apply(&mut items)?;
+    if items.len() > MAX_TODOS {
+        return Err("too many items (max 100)".into());
+    }
+    // One note however many edits: Toggling a status five times shouldn't queue five lines.
+    match c.queue.notes.iter_mut().find(|n| n.starts_with(TODO_NOTE)) {
+        Some(n) => *n += &format!("; {what}"),
+        None => c.queue.notes.push(format!("{TODO_NOTE}{what}")),
+    }
+    c.queue.todos_unseen = true;
+    save_queue(&queue_path(d.port, chat), &c.queue);
+    write_todos(d, &mut chats, chat, items, Some("human".into()));
+    Ok(())
+}
+
+/// Log a new todo list and keep it in the chat's info; the caller holds the lock.
+fn write_todos(
+    d: &Daemon,
+    chats: &mut HashMap<String, Chat>,
+    chat: &str,
+    items: Vec<Todo>,
+    by: Option<String>,
+) {
+    let Some(c) = chats.get_mut(chat) else {
+        return;
+    };
+    c.info.todos = items.clone();
+    push(d.port, c, Event::Todos { items, by });
+    save(d.port, chats);
+    let _ = d.changed.send(());
 }
 
 /// Show an approval card in `chat` and wait for the human's answer. No answer means deny.
@@ -1246,10 +1318,6 @@ fn record(d: &Daemon, chat: &str, event: Event) {
         }
         Event::SessionStarted { session_id } if c.info.session.as_ref() != Some(session_id) => {
             c.info.session = Some(session_id.clone());
-            save_list = true;
-        }
-        Event::Todos { items } => {
-            c.info.todos = items.clone();
             save_list = true;
         }
         _ => {}
@@ -1952,6 +2020,60 @@ mod tests {
         ));
     }
 
+    #[tokio::test]
+    async fn a_stale_agent_write_is_refused_once() {
+        let d = Daemon {
+            chats: Default::default(),
+            token: Default::default(),
+            settings: Default::default(),
+            port: 0,
+            changed: broadcast::channel(1).0,
+        };
+        let chat = Chat {
+            info: info("t", None, true),
+            log: vec![],
+            live: broadcast::channel(8).0,
+            wake: Default::default(),
+            gate: Gate::default(),
+            queue: Queue::default(),
+            approvals: HashMap::new(),
+            token: String::new(),
+        };
+        d.chats.lock().unwrap().insert("t".into(), chat);
+        let list = |titles: &[&str]| {
+            serde_json::json!(
+                titles
+                    .iter()
+                    .map(|t| serde_json::json!({"title": t, "status": "open"}))
+                    .collect::<Vec<_>>()
+            )
+        };
+        set_todos(&d, "t", list(&["a"])).unwrap();
+        let add = |t: &str| TodoOp::Add { title: t.into() };
+        edit_todo(&d, "t", &add("b")).unwrap();
+        edit_todo(&d, "t", &TodoOp::Delete { title: "a".into() }).unwrap();
+        // The agent writes without having seen the edits: refused, with the list as it is now.
+        let refused = set_todos(&d, "t", list(&["a", "c"])).unwrap_err();
+        assert!(
+            refused.starts_with("not saved")
+                && refused.contains(r#"[{"title":"b","status":"open"}]"#)
+        );
+        // It has seen them now; its merged write goes through.
+        set_todos(&d, "t", list(&["b", "c"])).unwrap();
+        let chats = d.chats.lock().unwrap();
+        let c = &chats["t"];
+        assert_eq!(c.info.todos.len(), 2);
+        // Both edits in one note.
+        assert_eq!(
+            c.queue.notes,
+            [format!(r#"{TODO_NOTE}added "b"; removed "a""#)]
+        );
+        assert!(matches!(&c.log[1], Event::Todos { by: Some(h), .. } if h == "human"));
+        drop(chats);
+        d.chats.lock().unwrap().get_mut("t").unwrap().info.archived = true;
+        assert!(edit_todo(&d, "t", &add("x")).is_err());
+    }
+
     fn temp(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("faden-{name}-{}", random_hex(4)))
     }
@@ -2017,11 +2139,13 @@ mod tests {
         let queue = Queue {
             turns: vec![turn("1"), turn("2")],
             notes: vec!["n".into()],
+            todos_unseen: true,
         };
         save_queue(&path, &queue);
         let back = load_queue(&path);
         assert_eq!(back.turns, queue.turns);
         assert_eq!(back.notes, queue.notes);
+        assert!(back.todos_unseen);
         std::fs::remove_file(path).unwrap();
     }
 

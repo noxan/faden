@@ -1,6 +1,6 @@
 //! The client ⇄ daemon API: JSON text frames over one WebSocket.
 
-use crate::event::{Event, Todo};
+use crate::event::{Event, Todo, TodoOp};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
@@ -175,6 +175,11 @@ pub enum ClientMsg {
     /// Turn a mirror whose terminal has closed into a chat faden runs, resuming its session.
     TakeOver {
         chat: String,
+    },
+    /// A human edits the chat's todo list; the agent gets a note with its next message.
+    EditTodo {
+        chat: String,
+        op: TodoOp,
     },
     /// Queue a message; turns run one at a time in order.
     Send {

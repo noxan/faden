@@ -22,6 +22,57 @@ pub enum TodoStatus {
     Done,
 }
 
+/// One human edit to a todo list, sent from the board. Items are named by title, not index,
+/// so an edit still lands on the right item after the agent rewrote the list meanwhile.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TodoOp {
+    Add { title: String },
+    Rename { title: String, to: String },
+    Status { title: String, to: TodoStatus },
+    Delete { title: String },
+}
+
+impl TodoOp {
+    /// Apply to `items`; returns what changed, as the agent is told.
+    // ponytail: duplicate titles edit the first match; key items by id if agents repeat titles.
+    pub fn apply(&self, items: &mut Vec<Todo>) -> Result<String, String> {
+        let find = |items: &[Todo], t: &str| {
+            items
+                .iter()
+                .position(|i| i.title == t)
+                .ok_or(format!("no todo {t:?}"))
+        };
+        Ok(match self {
+            TodoOp::Add { title } => {
+                items.push(Todo {
+                    title: title.clone(),
+                    status: TodoStatus::Open,
+                    agent: None,
+                    note: None,
+                });
+                format!("added {title:?}")
+            }
+            TodoOp::Rename { title, to } => {
+                let i = find(items, title)?;
+                items[i].title = to.clone();
+                format!("renamed {title:?} to {to:?}")
+            }
+            TodoOp::Status { title, to } => {
+                let i = find(items, title)?;
+                items[i].status = *to;
+                let to = serde_json::to_value(to).unwrap();
+                format!("marked {title:?} {}", to.as_str().unwrap())
+            }
+            TodoOp::Delete { title } => {
+                let i = find(items, title)?;
+                items.remove(i);
+                format!("removed {title:?}")
+            }
+        })
+    }
+}
+
 /// What Faden shows for any harness. Each adapter maps its own wire format onto this.
 // ponytail: lives in the binary crate; split into `faden-proto` when the web UI needs TS types.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -103,6 +154,9 @@ pub enum Event {
     /// The chat's whole todo list; the latest one wins.
     Todos {
         items: Vec<Todo>,
+        /// Who wrote it: `None` for the agent, `Some("human")` for a board edit.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
     },
     /// The harness process ended; `error` says why if it wasn't a clean shutdown.
     Stopped {
@@ -118,8 +172,33 @@ mod tests {
     fn todos_round_trip() {
         let json = r#"{"type":"todos","items":[{"title":"a","status":"running","agent":"x","note":"n"},{"title":"b","status":"done"}]}"#;
         let event: Event = serde_json::from_str(json).unwrap();
-        assert!(matches!(&event, Event::Todos { items } if items[1].status == TodoStatus::Done));
+        assert!(
+            matches!(&event, Event::Todos { items, .. } if items[1].status == TodoStatus::Done)
+        );
         assert_eq!(serde_json::to_string(&event).unwrap(), json);
+    }
+
+    #[test]
+    fn todo_ops_say_what_changed() {
+        let mut items = vec![];
+        let ops: Vec<TodoOp> = serde_json::from_str(
+            r#"[{"kind":"add","title":"a"},{"kind":"add","title":"b"},
+                {"kind":"rename","title":"a","to":"c"},{"kind":"status","title":"c","to":"done"},
+                {"kind":"delete","title":"b"}]"#,
+        )
+        .unwrap();
+        let said: Vec<String> = ops.iter().map(|o| o.apply(&mut items).unwrap()).collect();
+        assert_eq!(
+            said.join("; "),
+            r#"added "a"; added "b"; renamed "a" to "c"; marked "c" done; removed "b""#
+        );
+        assert_eq!(items.len(), 1);
+        assert_eq!(
+            (items[0].title.as_str(), items[0].status),
+            ("c", TodoStatus::Done)
+        );
+        let gone = TodoOp::Delete { title: "b".into() };
+        assert_eq!(gone.apply(&mut items), Err(r#"no todo "b""#.into()));
     }
 
     /// Logs written before `from` and `attention` still load, and humans' events don't grow.

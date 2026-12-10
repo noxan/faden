@@ -99,7 +99,8 @@ fn tools() -> Value {
         {
             "name": "todos",
             "description": "Keep the human's todo list for this chat; call it whenever an item starts, \
-                changes or finishes. Each call replaces the whole list.",
+                changes or finishes. Each call replaces the whole list. The human edits it too: \
+                a call made before you saw their edit is refused with the current list to merge into.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
