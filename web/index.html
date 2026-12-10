@@ -9,8 +9,9 @@
   nav { width: 220px; min-width: 120px; max-width: 60vw; flex-shrink: 0; border-right: 1px solid #ddd; overflow: auto; resize: horizontal; }
   nav div { padding: 8px; cursor: pointer; } nav .on { background: #eee; }
   nav .machine { font-weight: 600; cursor: default; background: #f6f6f6; }
-  .dot { display: inline-block; width: 8px; height: 8px; margin-right: 6px; vertical-align: middle; border: 2px solid #2a2; border-radius: 50%; }
-  .dot.stopped { border-color: #bbb; }
+  nav .chat { display: flex; align-items: center; white-space: pre-wrap; }
+  .dot { flex-shrink: 0; width: 8px; height: 8px; margin-right: 6px; border: 1.5px solid currentColor; border-radius: 50%; }
+  .dot.stopped { opacity: 0.35; }
   .dot.working { border-top-color: transparent; animation: spin 0.8s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
   @media (prefers-reduced-motion: reduce) { .dot.working { animation: none; } }

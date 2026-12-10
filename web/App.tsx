@@ -15,7 +15,7 @@ function Nav() {
         const row = (c: any, depth: number): React.ReactNode => (
           <Fragment key={c.id}>
             <div
-              className={isOpen(m, c.id) ? "on" : undefined}
+              className={isOpen(m, c.id) ? "chat on" : "chat"}
               style={{ paddingLeft: `${16 + depth * 16}px` }}
               title={c.cwd}
               onClick={() => open(m, c.id)}
