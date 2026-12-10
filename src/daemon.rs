@@ -76,6 +76,8 @@ pub struct Settings {
     pub max_subagents: usize,
     /// Deepest level below a top-level chat (1 = children only, 2 = grandchildren too).
     pub max_depth: usize,
+    /// Web UI origins allowed besides localhost, e.g. "https://box.tailnet.ts.net".
+    pub allowed_origins: Vec<String>,
 }
 
 impl Default for Settings {
@@ -83,6 +85,7 @@ impl Default for Settings {
         Self {
             max_subagents: 10,
             max_depth: 2,
+            allowed_origins: vec![],
         }
     }
 }
@@ -166,7 +169,8 @@ struct Auth {
     token: String,
 }
 
-/// Gate: the per-install token, and no cross-site browser pages (a website can reach localhost).
+/// Gate: the per-install token, and no cross-site browser pages (a website can reach localhost)
+/// unless its origin is in `allowed_origins`.
 async fn upgrade(
     State(d): State<Daemon>,
     Query(auth): Query<Auth>,
@@ -176,12 +180,16 @@ async fn upgrade(
     if !same(&auth.token, &d.token) {
         return Err(StatusCode::UNAUTHORIZED);
     }
-    if let Some(origin) = headers.get("origin")
-        && !is_local_origin(origin.to_str().unwrap_or_default())
+    if let Some(origin) = headers.get("origin").and_then(|o| o.to_str().ok())
+        && !origin_ok(origin, &d.settings.allowed_origins)
     {
         return Err(StatusCode::FORBIDDEN);
     }
     Ok(ws.on_upgrade(move |socket| connection(socket, d)))
+}
+
+fn origin_ok(origin: &str, allowed: &[String]) -> bool {
+    is_local_origin(origin) || allowed.iter().any(|a| a == origin)
 }
 
 fn is_local_origin(origin: &str) -> bool {
@@ -1322,6 +1330,7 @@ mod tests {
         let s = Settings {
             max_subagents: 2,
             max_depth: 2,
+            ..Default::default()
         };
         let all = [
             info("root", None, true),
@@ -1482,6 +1491,15 @@ mod tests {
         assert_eq!(back.turns, queue.turns);
         assert_eq!(back.notes, queue.notes);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn allowed_origins_pass() {
+        let allowed = ["https://box.ts.net".to_string()];
+        assert!(origin_ok("http://localhost:3000", &allowed));
+        assert!(origin_ok("https://box.ts.net", &allowed));
+        assert!(!origin_ok("https://box.ts.net.evil.example", &allowed));
+        assert!(!origin_ok("https://evil.example", &allowed));
     }
 
     #[test]
