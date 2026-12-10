@@ -45,6 +45,8 @@ pub struct Daemon {
     port: u16,
     /// Set by `Shutdown`: refuse new turns, exit when idle.
     draining: Arc<std::sync::atomic::AtomicBool>,
+    /// Pinged when the chat list changes; every connection then pushes the new list.
+    changed: broadcast::Sender<()>,
 }
 
 /// `~/.faden/settings.json`; every field optional.
@@ -83,6 +85,7 @@ pub async fn serve(port: u16, replace: bool) -> anyhow::Result<()> {
         settings: Arc::new(load_settings()?),
         port,
         draining: Default::default(),
+        changed: broadcast::channel(16).0,
     };
     let app = Router::new()
         .route("/", get(upgrade))
@@ -175,6 +178,7 @@ fn is_local_origin(origin: &str) -> bool {
 async fn connection(mut socket: WebSocket, d: Daemon) {
     // ponytail: unbounded; a stalled client buffers in memory. Bound it if that shows up.
     let (out, mut out_rx) = mpsc::unbounded_channel::<ServerMsg>();
+    let mut changed = d.changed.subscribe();
     loop {
         tokio::select! {
             msg = socket.recv() => match msg {
@@ -190,6 +194,12 @@ async fn connection(mut socket: WebSocket, d: Daemon) {
                 Some(Ok(_)) => {} // ping, pong, binary
                 _ => return,      // closed or broken
             },
+            res = changed.recv() => {
+                // Lagged still means "something changed"; Closed can't happen while we run.
+                if !matches!(res, Err(broadcast::error::RecvError::Closed)) {
+                    let _ = out.send(list(&d));
+                }
+            }
             Some(msg) = out_rx.recv() => {
                 let text = serde_json::to_string(&msg).expect("serialize");
                 if socket.send(Message::Text(text.into())).await.is_err() {
@@ -215,16 +225,7 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
                 Err(message) => error(message),
             },
         ),
-        ClientMsg::List => {
-            let chats = d
-                .chats
-                .lock()
-                .unwrap()
-                .values()
-                .map(|c| c.info.clone())
-                .collect();
-            Some(ServerMsg::Chats { chats })
-        }
+        ClientMsg::List => Some(list(d)),
         ClientMsg::Subscribe {
             chat,
             after_seq,
@@ -391,6 +392,7 @@ fn start(d: &Daemon, info: ChatInfo, check: bool) -> Result<ChatInfo, String> {
         }
         chats.insert(id.clone(), chat);
         save(d.port, &chats);
+        let _ = d.changed.send(());
     }
 
     let mcp = format!("http://127.0.0.1:{}/mcp/{id}?token={}", d.port, d.token);
@@ -576,6 +578,7 @@ fn record(d: &Daemon, chat: &str, event: Event) {
         Event::Stopped { .. } => {
             c.info.running = false;
             c.busy = false;
+            let _ = d.changed.send(());
         }
         Event::SessionStarted { session_id } if c.info.session.as_ref() != Some(session_id) => {
             c.info.session = Some(session_id.clone());
@@ -583,6 +586,7 @@ fn record(d: &Daemon, chat: &str, event: Event) {
             c.log.push(event.clone());
             let _ = c.live.send((seq, event));
             save(d.port, &chats);
+            let _ = d.changed.send(());
             return;
         }
         _ => {}
@@ -625,6 +629,13 @@ fn restore(d: &Daemon) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+fn list(d: &Daemon) -> ServerMsg {
+    let chats = d.chats.lock().unwrap();
+    ServerMsg::Chats {
+        chats: chats.values().map(|c| c.info.clone()).collect(),
+    }
 }
 
 fn error(message: String) -> ServerMsg {
