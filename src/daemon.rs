@@ -215,13 +215,23 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
     match msg {
         ClientMsg::Create {
             harness,
+            name,
             session,
             model,
             permission_mode,
             cwd,
             parent,
         } => Some(
-            match create(d, harness, session, model, permission_mode, cwd, parent) {
+            match create(
+                d,
+                harness,
+                name,
+                session,
+                model,
+                permission_mode,
+                cwd,
+                parent,
+            ) {
                 Ok(chat) => ServerMsg::Created { chat },
                 Err(message) => error(message),
             },
@@ -323,9 +333,11 @@ async fn forward(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn create(
     d: &Daemon,
     harness: Harness,
+    name: String,
     session: Option<String>,
     model: Option<String>,
     permission_mode: String,
@@ -339,8 +351,13 @@ fn create(
             cwd.display()
         ));
     }
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        return Err("give the chat a name".into());
+    }
     let info = ChatInfo {
         id: random_hex(4),
+        name,
         harness,
         session,
         model,
@@ -480,6 +497,7 @@ pub fn spawn_subagent(
     let chat = create(
         d,
         harness,
+        name.into(),
         None,
         model,
         mode,
@@ -778,6 +796,7 @@ mod tests {
     fn info(id: &str, parent: Option<&str>, running: bool) -> ChatInfo {
         ChatInfo {
             id: id.into(),
+            name: id.into(),
             harness: Harness::Claude,
             session: None,
             model: None,

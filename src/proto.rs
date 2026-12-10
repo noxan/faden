@@ -14,6 +14,9 @@ pub enum Harness {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatInfo {
     pub id: String,
+    /// What humans call the chat; empty for chats saved before names existed.
+    #[serde(default)]
+    pub name: String,
     pub harness: Harness,
     /// The harness's own session/thread id; known once the harness reports it.
     pub session: Option<String>,
@@ -42,6 +45,7 @@ pub enum ClientMsg {
     /// Start a harness process; resume `session` if given.
     Create {
         harness: Harness,
+        name: String,
         session: Option<String>,
         model: Option<String>,
         permission_mode: String,

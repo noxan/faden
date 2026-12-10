@@ -55,9 +55,11 @@ fn print(seq: u64, event: &Event) {
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn new(
     port: u16,
     harness: Harness,
+    name: String,
     session: Option<String>,
     model: Option<String>,
     permission_mode: String,
@@ -71,6 +73,7 @@ pub async fn new(
     let mut conn = Conn::open(port).await?;
     conn.send(ClientMsg::Create {
         harness,
+        name,
         session,
         model,
         permission_mode,

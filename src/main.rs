@@ -31,6 +31,8 @@ enum Cmd {
     /// Start a chat (one harness process) and print its id.
     New {
         harness: Harness,
+        /// What humans call the chat, e.g. fix-login.
+        name: String,
         /// Resume this harness session instead of starting a new one.
         #[arg(long)]
         session: Option<String>,
@@ -66,12 +68,25 @@ async fn main() {
         Cmd::Serve { replace } => daemon::serve(port, replace).await,
         Cmd::New {
             harness,
+            name,
             session,
             model,
             permission_mode,
             cwd,
             parent,
-        } => client::new(port, harness, session, model, permission_mode, cwd, parent).await,
+        } => {
+            client::new(
+                port,
+                harness,
+                name,
+                session,
+                model,
+                permission_mode,
+                cwd,
+                parent,
+            )
+            .await
+        }
         Cmd::Ls => client::ls(port).await,
         Cmd::Send { chat, message } => match client::send(port, chat, message).await {
             Ok(true) => std::process::exit(1), // the turn failed; its error was printed
