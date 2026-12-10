@@ -281,6 +281,10 @@ fn create(
     cwd: PathBuf,
     parent: Option<String>,
 ) -> Result<ChatInfo, String> {
+    // Clients may be browsers that can't resolve paths: insist on an existing absolute folder.
+    if !cwd.is_absolute() || !cwd.is_dir() {
+        return Err(format!("no such folder {} (use an absolute path)", cwd.display()));
+    }
     let id = random_hex(4);
     let info = ChatInfo {
         id: id.clone(),
