@@ -33,6 +33,9 @@ pub struct ChatInfo {
     /// Stopped for good by a human; its log stays readable.
     #[serde(default)]
     pub archived: bool,
+    /// The name is a placeholder, to be replaced by one inferred from the first message.
+    #[serde(default)]
+    pub auto_name: bool,
 }
 
 /// One human message waiting for its turn.

@@ -370,6 +370,7 @@ fn create(
             cwd.display()
         ));
     }
+    let auto_name = name.trim().is_empty();
     let name = match name.trim() {
         "" => ship_name(&d.chats.lock().unwrap()),
         n => n.to_string(),
@@ -386,6 +387,7 @@ fn create(
         running: true,
         busy: false,
         archived: false,
+        auto_name,
     };
     start(d, info, true)
 }
@@ -815,6 +817,12 @@ fn record(d: &Daemon, chat: &str, event: Event) {
         return;
     };
     let mut new_session = false;
+    if let Event::User { text, .. } = &event
+        && c.info.auto_name
+    {
+        c.info.auto_name = false;
+        tokio::spawn(infer_name(d.clone(), chat.to_string(), text.clone()));
+    }
     match &event {
         // Turn start/end changes the list, so sidebars can show which chats are working.
         Event::User { .. } | Event::TurnCompleted { .. } => {
@@ -1037,6 +1045,43 @@ fn load_or_create_token() -> anyhow::Result<String> {
     Ok(token)
 }
 
+/// Rename a chat after its first message; on any failure it keeps its ship name.
+async fn infer_name(d: Daemon, chat: String, text: String) {
+    let prompt = format!(
+        "Give a 2 to 5 word title for the task in this message to a coding agent. \
+         Reply with the title only.\n\n{}",
+        text.chars().take(2000).collect::<String>()
+    );
+    let out = tokio::process::Command::new("claude")
+        .args([
+            "-p",
+            "--model",
+            "haiku",
+            "--tools",
+            "",
+            "--strict-mcp-config",
+            &prompt,
+        ])
+        // Not the chat's folder: its CLAUDE.md and hooks have no say in a title.
+        .current_dir(std::env::temp_dir())
+        .env_remove("CLAUDECODE")
+        .env_remove("CLAUDE_CODE_ENTRYPOINT")
+        .output()
+        .await;
+    let Ok(out) = out else { return };
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let name = stdout.lines().next().unwrap_or("").trim().trim_matches('"');
+    if !out.status.success() || name.is_empty() || name.chars().count() > 60 {
+        return;
+    }
+    let mut chats = d.chats.lock().unwrap();
+    if let Some(c) = chats.get_mut(&chat) {
+        c.info.name = name.to_string();
+        save(d.port, &chats);
+        let _ = d.changed.send(());
+    }
+}
+
 /// Default chat names, in the spirit of the Culture's ship names.
 const SHIP_NAMES: &[&str] = &[
     "Probably Fine, Actually",
@@ -1120,6 +1165,7 @@ mod tests {
             running,
             busy: false,
             archived: false,
+            auto_name: false,
         }
     }
 
