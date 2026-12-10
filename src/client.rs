@@ -165,6 +165,27 @@ pub async fn ls(port: u16) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Add a repo and print its project's id.
+pub async fn repo_add(port: u16, path: PathBuf) -> anyhow::Result<()> {
+    let path = path
+        .canonicalize()
+        .with_context(|| format!("no such directory {}", path.display()))?;
+    let mut conn = Conn::open(port, false).await?;
+    conn.send(ClientMsg::AddRepo { path: path.clone() }).await?;
+    match conn.recv().await? {
+        ServerMsg::Chats { tree, .. } => {
+            let repo = tree.repos.iter().find(|r| path.starts_with(&r.path));
+            let project = repo.and_then(|r| tree.projects.iter().find(|p| p.repos.contains(&r.id)));
+            match project {
+                Some(p) => out(format_args!("{}\t{}", p.id, p.name)),
+                None => bail!("repo not listed after adding it"),
+            }
+        }
+        other => bail!("unexpected reply: {other:?}"),
+    }
+    Ok(())
+}
+
 /// Queue a message and print its turn. Returns true if the turn failed.
 pub async fn send(port: u16, chat: String, text: String) -> anyhow::Result<bool> {
     let mut conn = Conn::open(port, false).await?;

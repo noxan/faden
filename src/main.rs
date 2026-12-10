@@ -58,6 +58,11 @@ enum Cmd {
     },
     /// List chats.
     Ls,
+    /// Manage repos: `faden repo add <path>`.
+    Repo {
+        #[command(subcommand)]
+        cmd: RepoCmd,
+    },
     /// Archive an idle chat; also drops a clean sub-agent worktree and merged branch.
     Rm { chat: String },
     /// Send a message to a chat and print its turn.
@@ -71,6 +76,15 @@ enum Cmd {
         /// Only events after this seq (0 = whole history).
         #[arg(long, default_value_t = 0)]
         after: u64,
+    },
+}
+
+#[derive(Subcommand)]
+enum RepoCmd {
+    /// Add a git repo; it becomes a project with a "main" workspace.
+    Add {
+        #[arg(default_value = ".")]
+        path: PathBuf,
     },
 }
 
@@ -104,6 +118,9 @@ async fn main() {
             .await
         }
         Cmd::Ls => client::ls(port).await,
+        Cmd::Repo {
+            cmd: RepoCmd::Add { path },
+        } => client::repo_add(port, path).await,
         Cmd::Rm { chat } => client::rm(port, chat).await,
         Cmd::Send { chat, message } => match client::send(port, chat, message).await {
             Ok(true) => std::process::exit(1), // the turn failed; its error was printed
