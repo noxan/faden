@@ -208,11 +208,64 @@ fn live_item(item: &Value) -> Value {
     }
 }
 
+/// What to show on the approval card for a server request; `None` if it isn't an approval.
+fn approval(method: &str, params: &Value) -> Option<(&'static str, Value)> {
+    let tool = match method {
+        "item/commandExecution/requestApproval" | "execCommandApproval" => "command",
+        "item/fileChange/requestApproval" | "applyPatchApproval" => "file_change",
+        "item/permissions/requestApproval" => "permissions",
+        _ => return None,
+    };
+    // The params minus the bookkeeping: command, cwd, reason, requested permissions, …
+    let mut input = params.clone();
+    if let Some(o) = input.as_object_mut() {
+        for key in [
+            "threadId",
+            "turnId",
+            "itemId",
+            "startedAtMs",
+            "conversationId",
+            "callId",
+            // Choices Faden doesn't offer, and a second copy of `command`.
+            "availableDecisions",
+            "proposedExecpolicyAmendment",
+            "proposedNetworkPolicyAmendments",
+            "commandActions",
+        ] {
+            o.remove(key);
+        }
+        o.retain(|_, v| !v.is_null());
+    }
+    Some((tool, input))
+}
+
+/// The response `result` for an approval request. "Allow" is always for this one time only.
+fn answer(method: &str, params: &Value, allow: bool) -> Value {
+    match method {
+        // Grant what was asked for, or nothing.
+        "item/permissions/requestApproval" => {
+            let granted = if allow {
+                params["permissions"].clone()
+            } else {
+                json!({})
+            };
+            json!({"permissions": granted, "scope": "turn"})
+        }
+        "execCommandApproval" | "applyPatchApproval" => match allow {
+            true => json!({"decision": "approved"}),
+            false => json!({"decision": {"denied": {"rejection": "denied by the user in Faden"}}}),
+        },
+        _ => json!({"decision": if allow { "accept" } else { "decline" }}),
+    }
+}
+
 /// A minimal JSON-RPC client over the child's stdio.
 struct Rpc {
     stdin: ChildStdin,
     lines: Lines<BufReader<ChildStdout>>,
     next_id: u64,
+    /// The last `fileChange` item: its approval request doesn't say which files.
+    file_change: Value,
 }
 
 impl Rpc {
@@ -221,39 +274,63 @@ impl Rpc {
         Ok(())
     }
 
-    /// Next response or notification. Server requests are declined on the spot.
-    async fn next(&mut self, emit: &mut impl FnMut(Event)) -> anyhow::Result<Value> {
+    /// Next response or notification. Server requests are answered on the way: approvals by the
+    /// human, anything else declined.
+    // ponytail: notifications wait in the pipe while a card is open.
+    async fn next<F: Future<Output = bool>>(
+        &mut self,
+        emit: &mut impl FnMut(Event),
+        ask: &impl Fn(String, Value) -> F,
+    ) -> anyhow::Result<Value> {
         loop {
             let line = self.lines.next_line().await?;
             let line =
                 line.ok_or_else(|| anyhow!("codex app-server exited before the turn finished"))?;
             let v: Value = serde_json::from_str(&line).context("bad json from codex app-server")?;
             if v.get("id").is_some() && v.get("method").is_some() {
-                // ponytail: no approval UI yet; decline so the turn can't hang waiting for us.
-                emit(Event::Error {
-                    message: format!("declined {} (Faden has no approval UI yet)", v["method"]),
-                });
-                let err = json!({"code": -32601, "message": "faden: approvals not supported yet"});
-                self.send(json!({"id": v["id"], "error": err})).await?;
+                let method = v["method"].as_str().unwrap_or_default();
+                let reply = match approval(method, &v["params"]) {
+                    Some((tool, mut input)) => {
+                        if tool == "file_change" && v["params"]["itemId"] == self.file_change["id"]
+                        {
+                            input["changes"] = self.file_change["changes"].clone();
+                        }
+                        let allow = ask(tool.into(), input).await;
+                        json!({"id": v["id"], "result": answer(method, &v["params"], allow)})
+                    }
+                    None => {
+                        // Decline so the turn can't hang waiting for us.
+                        emit(Event::Error {
+                            message: format!("declined {method} (not supported by Faden)"),
+                        });
+                        let err = json!({"code": -32601, "message": "faden: not supported"});
+                        json!({"id": v["id"], "error": err})
+                    }
+                };
+                self.send(reply).await?;
                 continue;
+            }
+            if v["params"]["item"]["type"] == "fileChange" {
+                self.file_change = v["params"]["item"].clone();
             }
             return Ok(v);
         }
     }
 
     /// Send a request and wait for its response, emitting notifications that arrive meanwhile.
-    async fn call(
+    async fn call<F: Future<Output = bool>>(
         &mut self,
         method: &str,
         params: Value,
         emit: &mut impl FnMut(Event),
+        ask: &impl Fn(String, Value) -> F,
     ) -> anyhow::Result<Value> {
         self.next_id += 1;
         let id = self.next_id;
         self.send(json!({"id": id, "method": method, "params": params}))
             .await?;
         loop {
-            let v = self.next(emit).await?;
+            let v = self.next(emit, ask).await?;
             if v["id"] == id {
                 if let Some(e) = v.get("error") {
                     bail!(
@@ -272,14 +349,17 @@ impl Rpc {
 // ponytail: fixed for now; Faden's permission_mode is Claude-only until it maps onto these.
 const SANDBOX: &str = "workspace-write";
 const APPROVAL: &str = "on-request";
+/// Ask the human, not Codex's own reviewer model (the default on eligible accounts).
+const REVIEWER: &str = "user";
 
-pub async fn run(
+pub async fn run<F: Future<Output = bool>>(
     session: Option<String>,
     model: Option<String>,
     cwd: PathBuf,
     mcp_url: String,
     mut inbox: mpsc::Receiver<Turn>,
     mut emit: impl FnMut(Event),
+    ask: impl Fn(String, Value) -> F,
 ) -> anyhow::Result<()> {
     let mut child = Command::new("codex")
         .arg("app-server")
@@ -293,11 +373,13 @@ pub async fn run(
         stdin: child.stdin.take().expect("piped"),
         lines: BufReader::new(child.stdout.take().expect("piped")).lines(),
         next_id: 0,
+        file_change: Value::Null,
     };
     let emit = &mut emit;
+    let ask = &ask;
 
     let client = json!({"name": "faden", "version": env!("CARGO_PKG_VERSION")});
-    rpc.call("initialize", json!({"clientInfo": client}), emit)
+    rpc.call("initialize", json!({"clientInfo": client}), emit, ask)
         .await?;
     rpc.send(json!({"method": "initialized"})).await?;
 
@@ -306,13 +388,14 @@ pub async fn run(
         Some(id) => {
             rpc.call(
                 "thread/resume",
-                json!({"threadId": id, "model": model, "sandbox": SANDBOX, "approvalPolicy": APPROVAL, "config": config}),
+                json!({"threadId": id, "model": model, "sandbox": SANDBOX, "approvalPolicy": APPROVAL, "approvalsReviewer": REVIEWER, "config": config}),
                 emit,
+                ask,
             )
             .await?
         }
         None => {
-            rpc.call("thread/start", json!({"cwd": cwd, "model": model, "sandbox": SANDBOX, "approvalPolicy": APPROVAL, "config": config}), emit)
+            rpc.call("thread/start", json!({"cwd": cwd, "model": model, "sandbox": SANDBOX, "approvalPolicy": APPROVAL, "approvalsReviewer": REVIEWER, "config": config}), emit, ask)
                 .await?
         }
     };
@@ -331,13 +414,14 @@ pub async fn run(
             "turn/start",
             json!({"threadId": thread_id, "input": input}),
             emit,
+            ask,
         )
         .await?;
 
         // Usage arrives in its own notification just before turn/completed.
         let mut usage = None;
         'turn: loop {
-            let v = rpc.next(emit).await?;
+            let v = rpc.next(emit, ask).await?;
             if v["method"] == "thread/tokenUsage/updated" {
                 usage = Some(v["params"]["tokenUsage"]["last"].clone());
             }
@@ -488,6 +572,34 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn approval_requests_and_answers() {
+        let method = "item/commandExecution/requestApproval";
+        let params = json!({"threadId":"t","turnId":"u","itemId":"i","startedAtMs":1,
+            "command":"rm x","reason":null});
+        assert_eq!(
+            approval(method, &params),
+            Some(("command", json!({"command": "rm x"})))
+        );
+        assert_eq!(approval("item/tool/call", &params), None);
+        assert_eq!(answer(method, &params, true), json!({"decision": "accept"}));
+        assert_eq!(
+            answer(method, &params, false),
+            json!({"decision": "decline"})
+        );
+        assert_eq!(
+            answer("execCommandApproval", &params, true),
+            json!({"decision": "approved"})
+        );
+        let perms = json!({"permissions": {"network": {"enabled": true}}});
+        let method = "item/permissions/requestApproval";
+        assert_eq!(
+            answer(method, &perms, true)["permissions"],
+            perms["permissions"]
+        );
+        assert_eq!(answer(method, &perms, false)["permissions"], json!({}));
     }
 
     #[test]

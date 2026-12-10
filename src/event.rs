@@ -39,6 +39,16 @@ pub enum Event {
     Error {
         message: String,
     },
+    /// The harness wants a human's go-ahead; answered with `ClientMsg::Approve`.
+    ApprovalRequested {
+        id: String,
+        tool: String,
+        input: Value,
+    },
+    ApprovalResolved {
+        id: String,
+        allow: bool,
+    },
     /// A note from a sub-agent (via `notify_parent`), shown in the parent chat.
     AgentNote {
         from: String,

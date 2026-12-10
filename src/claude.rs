@@ -146,12 +146,17 @@ pub async fn run(
         &permission_mode,
     ]);
     // Faden's tools (spawn, notify_parent), allowed without asking.
-    let mcp = serde_json::json!({"mcpServers": {"faden": {"type": "http", "url": mcp_url}}});
+    // `timeout` outlives an approval card (10 min); the HTTP default gives up after 5 idle minutes.
+    let faden = serde_json::json!({"type": "http", "url": mcp_url, "timeout": 660_000});
+    let mcp = serde_json::json!({"mcpServers": {"faden": faden}});
     cmd.args([
         "--mcp-config",
         &mcp.to_string(),
+        // Not the whole server: `approve` is for Claude Code's own permission prompts.
         "--allowedTools",
-        "mcp__faden",
+        "mcp__faden__spawn,mcp__faden__notify_parent",
+        "--permission-prompt-tool",
+        "mcp__faden__approve",
     ]);
     if let Some(s) = &session {
         cmd.args(["--resume", s]);

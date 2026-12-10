@@ -12,14 +12,18 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::{get, post};
 use serde::Deserialize;
+use serde_json::Value;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use tokio::sync::{broadcast, mpsc};
+use std::time::Duration;
+use tokio::sync::{broadcast, mpsc, oneshot};
 
 pub const PORT: u16 = 7777;
+/// An unanswered approval counts as denied after this.
+const APPROVAL_TIMEOUT: Duration = Duration::from_secs(600);
 
 struct Chat {
     info: ChatInfo,
@@ -33,6 +37,8 @@ struct Chat {
     inbox: mpsc::Sender<Turn>,
     /// Non-waking sub-agent notes, prepended to this chat's next message.
     notes: Vec<String>,
+    /// Approvals waiting for a human, by approval id.
+    approvals: HashMap<String, oneshot::Sender<bool>>,
 }
 
 #[derive(Clone)]
@@ -108,7 +114,7 @@ async fn bind(port: u16, replace: bool) -> anyhow::Result<tokio::net::TcpListene
                     eprintln!("faden: waiting for the running daemon to finish its turns…");
                     asked = true;
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                tokio::time::sleep(Duration::from_millis(300)).await;
             }
             Err(e) => {
                 return Err(e).with_context(|| {
@@ -123,17 +129,14 @@ async fn bind(port: u16, replace: bool) -> anyhow::Result<tokio::net::TcpListene
 async fn drain(d: Daemon) {
     d.draining.store(true, std::sync::atomic::Ordering::SeqCst);
     loop {
-        let idle = d
-            .chats
-            .lock()
-            .unwrap()
-            .values()
-            .all(|c| !c.info.busy && c.inbox.capacity() == c.inbox.max_capacity());
+        let idle = d.chats.lock().unwrap().values().all(|c| {
+            !c.info.busy && c.approvals.is_empty() && c.inbox.capacity() == c.inbox.max_capacity()
+        });
         if idle {
             eprintln!("faden: idle, exiting for the new daemon");
             std::process::exit(0);
         }
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
     }
 }
 
@@ -263,6 +266,7 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
                 events: c.log[start..end].to_vec(),
             })
         }
+        ClientMsg::Approve { chat, id, allow } => approve(d, &chat, &id, allow).err().map(error),
         ClientMsg::Shutdown => {
             tokio::spawn(drain(d.clone()));
             None
@@ -382,6 +386,7 @@ fn start(d: &Daemon, info: ChatInfo, check: bool) -> Result<ChatInfo, String> {
         live,
         inbox,
         notes: vec![],
+        approvals: HashMap::new(),
     };
     {
         // Check and insert under one lock, so two spawns at once can't both pass the limit.
@@ -399,12 +404,20 @@ fn start(d: &Daemon, info: ChatInfo, check: bool) -> Result<ChatInfo, String> {
     let mcp = format!("http://127.0.0.1:{}/mcp/{id}?token={}", d.port, d.token);
     let d = d.clone();
     tokio::spawn(async move {
+        // Owns its handles: a borrowing async closure would make this task non-`Send`.
+        let ask = {
+            let (d, id) = (d.clone(), id.clone());
+            move |tool, input| {
+                let (d, id) = (d.clone(), id.clone());
+                async move { request_approval(&d, &id, tool, input).await }
+            }
+        };
         let emit = |ev| record(&d, &id, ev);
         let res = match harness {
             Harness::Claude => {
                 claude::run(session, model, permission_mode, cwd, mcp, inbox_rx, emit).await
             }
-            Harness::Codex => codex::run(session, model, cwd, mcp, inbox_rx, emit).await,
+            Harness::Codex => codex::run(session, model, cwd, mcp, inbox_rx, emit, ask).await,
         };
         // ponytail: a dead harness stays dead; restart with resume comes with persistence.
         let error = res.err().map(|e| format!("{e:#}"));
@@ -448,6 +461,7 @@ fn enqueue(d: &Daemon, chat: &str, id: String, text: String) -> Result<(), Strin
 pub fn spawn_subagent(
     d: &Daemon,
     parent: &str,
+    name: &str,
     task: &str,
     harness: Harness,
     model: Option<String>,
@@ -455,14 +469,14 @@ pub fn spawn_subagent(
     if task.trim().is_empty() {
         return Err("task is empty".into());
     }
+    check_name(name)?;
     let (cwd, mode) = {
         let chats = d.chats.lock().unwrap();
         let p = &chats.get(parent).ok_or(format!("no chat {parent}"))?.info;
         (p.cwd.clone(), p.permission_mode.clone())
     };
-    let name = random_hex(4);
     let branch = format!("faden/{name}");
-    let path = worktree(&cwd, &name, &branch)?;
+    let path = worktree(&cwd, name, &branch)?;
     let chat = create(
         d,
         harness,
@@ -487,6 +501,23 @@ pub fn spawn_subagent(
         chat.id,
         path.display()
     ))
+}
+
+/// Sub-agent names become folder and branch names: short kebab-case only.
+fn check_name(name: &str) -> Result<(), String> {
+    let ok = (1..=40).contains(&name.len())
+        && name.split('-').all(|w| {
+            !w.is_empty()
+                && w.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        });
+    if ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "bad name {name:?}: use short kebab-case, e.g. restart-resume"
+        ))
+    }
 }
 
 /// `git worktree add` of the repo containing `cwd`, at ~/.faden/workspaces/<name>.
@@ -545,6 +576,61 @@ pub fn notify_parent(d: &Daemon, chat: &str, text: &str, wake: bool) -> Result<S
             .push(msg);
         Ok("parent informed".into())
     }
+}
+
+/// Show an approval card in `chat` and wait for the human's answer. No answer means deny.
+pub async fn request_approval(d: &Daemon, chat: &str, tool: String, input: Value) -> bool {
+    let id = random_hex(8);
+    let (tx, rx) = oneshot::channel();
+    match d.chats.lock().unwrap().get_mut(chat) {
+        Some(c) => c.approvals.insert(id.clone(), tx),
+        None => return false,
+    };
+    // Also resolves the card if this future is dropped: the harness gave up on the call.
+    let mut pending = Pending {
+        d,
+        chat,
+        id: id.clone(),
+        allow: false,
+    };
+    record(d, chat, Event::ApprovalRequested { id, tool, input });
+    match tokio::time::timeout(APPROVAL_TIMEOUT, rx).await {
+        Ok(answer) => pending.allow = answer.unwrap_or(false),
+        Err(_) => record(
+            d,
+            chat,
+            Event::Error {
+                message: "approval timed out after 10 minutes: denied".into(),
+            },
+        ),
+    }
+    pending.allow
+}
+
+struct Pending<'a> {
+    d: &'a Daemon,
+    chat: &'a str,
+    id: String,
+    allow: bool,
+}
+
+impl Drop for Pending<'_> {
+    fn drop(&mut self) {
+        if let Some(c) = self.d.chats.lock().unwrap().get_mut(self.chat) {
+            c.approvals.remove(&self.id);
+        }
+        let (id, allow) = (self.id.clone(), self.allow);
+        record(self.d, self.chat, Event::ApprovalResolved { id, allow });
+    }
+}
+
+/// Answer one pending approval; each id can be answered once.
+fn approve(d: &Daemon, chat: &str, id: &str, allow: bool) -> Result<(), String> {
+    let mut chats = d.chats.lock().unwrap();
+    let c = chats.get_mut(chat).ok_or(format!("no chat {chat}"))?;
+    let tx = c.approvals.remove(id);
+    tx.and_then(|tx| tx.send(allow).ok())
+        .ok_or(format!("no pending approval {id} (already answered?)"))
 }
 
 /// May `parent` get another sub-agent? Pure, so the limits are easy to test.
@@ -731,6 +817,44 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn approval_is_answered_once() {
+        let d = Daemon {
+            chats: Default::default(),
+            token: Default::default(),
+            settings: Default::default(),
+            port: 0,
+            draining: Default::default(),
+            changed: broadcast::channel(1).0,
+        };
+        let (live, mut events) = broadcast::channel(8);
+        let chat = Chat {
+            info: info("a", None, true),
+            log: vec![],
+            live,
+            inbox: mpsc::channel(1).0,
+            notes: vec![],
+            approvals: HashMap::new(),
+        };
+        d.chats.lock().unwrap().insert("a".into(), chat);
+        let human = async {
+            let (_, Event::ApprovalRequested { id, .. }) = events.recv().await.unwrap() else {
+                panic!("expected a request");
+            };
+            assert_eq!(approve(&d, "a", &id, true), Ok(()));
+            assert!(approve(&d, "a", &id, false).is_err()); // already answered
+            assert!(approve(&d, "a", "nope", true).is_err());
+        };
+        let ask = request_approval(&d, "a", "Bash".into(), Value::Null);
+        let (allowed, ()) = tokio::join!(ask, human);
+        assert!(allowed);
+        let log = &d.chats.lock().unwrap()["a"].log;
+        assert!(matches!(
+            log.last(),
+            Some(Event::ApprovalResolved { allow: true, .. })
+        ));
+    }
+
     #[test]
     fn only_local_origins_pass() {
         assert!(is_local_origin("http://localhost:5173"));
@@ -738,5 +862,14 @@ mod tests {
         assert!(!is_local_origin("https://evil.example"));
         assert!(!is_local_origin("http://localhost.evil.example"));
         assert!(!is_local_origin("null"));
+    }
+
+    #[test]
+    fn names() {
+        assert!(check_name("restart-resume").is_ok());
+        assert!(check_name("fix2").is_ok());
+        for bad in ["", "Restart", "a b", "-a", "a--b", "../x", "a/b"] {
+            assert!(check_name(bad).is_err(), "{bad}");
+        }
     }
 }
