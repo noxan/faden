@@ -49,6 +49,12 @@ pub enum Event {
         id: String,
         allow: bool,
     },
+    /// This chat spawned a sub-agent; `chat` is its id.
+    SubagentStarted {
+        chat: String,
+        name: String,
+        task: String,
+    },
     /// A note from a sub-agent (via `notify_parent`), shown in the parent chat.
     AgentNote {
         from: String,

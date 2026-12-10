@@ -688,6 +688,12 @@ pub fn spawn_subagent(
         path.clone(),
         Some(parent.into()),
     )?;
+    let started = Event::SubagentStarted {
+        chat: chat.id.clone(),
+        name: name.into(),
+        task: task.into(),
+    };
+    record(d, parent, started);
     let brief = format!(
         "You are a sub-agent started by Faden chat {parent}. You work in your own git worktree \
          ({}) on branch {branch}. When your work is ready, commit atomically, rebase on the \

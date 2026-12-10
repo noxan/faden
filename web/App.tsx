@@ -89,6 +89,23 @@ function Approval({ e, allowed, offline }: { e: Ev; allowed?: boolean; offline?:
   );
 }
 
+// A link to another chat on the open machine, with its live state. It subscribes itself because
+// the memo'd Event around it doesn't rerender when the chat list changes.
+function ChatLink({ id, name, status }: { id: string; name?: string; status?: boolean }) {
+  useSyncExternalStore(subscribe, getVersion);
+  const m = s.current!.m;
+  const c = m.list.find((c) => c.id === id);
+  const label = name ?? (c?.name || c?.cwd.split("/").pop() || id);
+  const state = !c ? "removed" : c.archived ? "archived" : !c.running ? "stopped" : c.busy ? "working" : "idle";
+  return (
+    <>
+      {status && <Dot state={c?.running ? state : "stopped"} />}
+      {c ? <button className="link" onClick={() => open(m, id)}>{label}</button> : label}
+      {status && ` · ${state}`}
+    </>
+  );
+}
+
 // memo: events never change, so markdown is parsed and sanitized once per event, not per rerender.
 const Event = memo(function Event({ e, allowed, offline }: { e: Ev; allowed?: boolean; offline?: boolean }) {
   switch (e.type) {
@@ -99,7 +116,14 @@ const Event = memo(function Event({ e, allowed, offline }: { e: Ev; allowed?: bo
       return <div className="md" dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(marked.parse(e.text) as string) }} />;
     case "tool_started": return <div className="tool">{`▸ ${e.name} ${JSON.stringify(e.input).slice(0, 200)}`}</div>;
     case "tool_finished": return <div className={e.is_error ? "tool error" : "tool"}>{e.output.slice(0, 500)}</div>;
-    case "agent_note": return <div className="tool">{`↳ sub-agent ${e.from}: ${e.text}`}</div>;
+    case "subagent_started":
+      return (
+        <div className="subagent">
+          <ChatLink id={e.chat} name={e.name} status />{" · sub-agent started"}
+          <div className="task">{e.task.trim().split("\n")[0]}</div>
+        </div>
+      );
+    case "agent_note": return <div className="tool">↳ sub-agent <ChatLink id={e.from} />{`: ${e.text}`}</div>;
     case "error": return <div className="error">{e.message}</div>;
     case "turn_completed": return <div className="end" />;
     case "stopped": return <div className="error">{`stopped${e.error ? ": " + e.error : ""}`}</div>;
