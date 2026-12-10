@@ -2,7 +2,7 @@ import type { Ev } from "./store";
 
 const TOOL = new Set(["tool_started", "tool_finished"]);
 // Draw nothing on their own, so they must not split a run of tool calls.
-const HIDDEN = new Set(["queued", "session_started", "approval_resolved"]);
+const HIDDEN = new Set(["queued", "unqueued", "session_started", "approval_resolved"]);
 
 // Runs of tool events become one item; `key` is the seq of the item's first event.
 export function group(evs: Ev[], first: number) {

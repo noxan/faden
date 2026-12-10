@@ -48,7 +48,8 @@ export function send(m: Machine, msg: object) {
 
 // Messages sent while their machine is offline; they go out when it reconnects.
 // Kept in localStorage so a reload doesn't lose them.
-export const outbox: { machine: string; msg: any }[] = JSON.parse(localStorage.getItem("faden.outbox") ?? "[]");
+// `held`: being edited, so it stays even if the machine comes back meanwhile.
+export const outbox: { machine: string; msg: any; held?: boolean }[] = JSON.parse(localStorage.getItem("faden.outbox") ?? "[]");
 function saveOutbox() {
   try {
     localStorage.setItem("faden.outbox", JSON.stringify(outbox));
@@ -63,11 +64,22 @@ export function post(m: Machine, msg: any) {
 }
 
 function flush(m: Machine) {
-  const mine = outbox.filter((o) => o.machine === m.name);
-  if (!mine.length) return;
-  mine.forEach((o) => send(m, o.msg));
-  outbox.splice(0, outbox.length, ...outbox.filter((o) => o.machine !== m.name));
+  if (m.ws?.readyState !== WebSocket.OPEN) return;
+  const go = (o: (typeof outbox)[number]) => o.machine === m.name && !o.held;
+  outbox.filter(go).forEach((o) => send(m, o.msg));
+  outbox.splice(0, outbox.length, ...outbox.filter((o) => !go(o)));
   saveOutbox();
+}
+
+// Edit or delete a message still in the outbox; `text` undefined = delete.
+export function editOutbox(id: string, change: { held: boolean; text?: string } | null) {
+  const o = outbox.find((o) => o.msg.id === id);
+  if (!o) return;
+  if (!change) outbox.splice(outbox.indexOf(o), 1);
+  else Object.assign(o, { held: change.held, msg: { ...o.msg, text: change.text ?? o.msg.text } });
+  saveOutbox();
+  const m = machines.find((m) => m.name === o.machine);
+  if (m && !o.held) flush(m); // released while online: send it now
 }
 
 // Start an archived chat again; its entry is new on the daemon, so subscribe afresh.

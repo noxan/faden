@@ -2,7 +2,7 @@ import { FormEvent, Fragment, memo, useEffect, useLayoutEffect, useRef, useState
 import { marked } from "marked";
 import DOMPurify from "dompurify";
 import { group } from "./group";
-import { type Ev, PAGE, getVersion, isOpen, machines, open, outbox, post, restore, s, send, subscribe } from "./store";
+import { type Ev, PAGE, editOutbox, getVersion, isOpen, machines, open, outbox, post, restore, s, send, subscribe } from "./store";
 
 // Only components here, so Fast Refresh swaps edits in place and keeps their state.
 
@@ -163,6 +163,28 @@ const Event = memo(function Event({ e, allowed, offline }: { e: Ev; allowed?: bo
   }
 });
 
+// A message waiting for its turn: edit it (it won't start meanwhile) or delete it.
+function Queued(p: { text: string; label: string; hold: () => void; save: (t: string | null) => void; remove: () => void }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  if (draft === null)
+    return (
+      <div className="user pending">
+        {p.text}
+        <span className="tag">{` (${p.label})`}</span>
+        <button className="act" onClick={() => (p.hold(), setDraft(p.text))}>edit</button>
+        <button className="act" onClick={p.remove}>delete</button>
+      </div>
+    );
+  const done = (t: string | null) => (p.save(t), setDraft(null));
+  return (
+    <form className="editing" onSubmit={(e) => (e.preventDefault(), done(draft))}>
+      <textarea autoFocus rows={Math.min(8, draft.split("\n").length)} value={draft} onChange={(e) => setDraft(e.target.value)} />
+      <button>Save</button>
+      <button type="button" onClick={() => done(null)}>Cancel</button>
+    </form>
+  );
+}
+
 // Tool calls stay collapsed; <details> keeps its open state while the run grows.
 function Tools({ evs }: { evs: Ev[] }) {
   const names = evs.filter((e) => e.type === "tool_started").map((e) => e.name);
@@ -179,8 +201,12 @@ function Log() {
   const ref = useRef<HTMLDivElement>(null);
   const c = s.current && s.current.m.chats[s.current.id];
   // Queued messages wait at the bottom until their turn starts (their User event arrives).
-  const started = new Set(c?.evs.filter((e) => e.type === "user").map((e) => e.id));
-  const pending = c?.evs.filter((e) => e.type === "queued" && !started.has(e.id)) ?? [];
+  // The latest text of each queued message that hasn't started and wasn't deleted.
+  const queued = new Map<string, Ev>();
+  c?.evs.forEach((e) => {
+    if (e.type === "queued") queued.set(e.id, e);
+    if (e.type === "unqueued" || e.type === "user") queued.delete(e.id);
+  });
   // Stay in place when older events were prepended, otherwise follow the newest line.
   useLayoutEffect(() => {
     const log = ref.current!;
@@ -205,12 +231,32 @@ function Log() {
         group(c.evs, c.first!).map((it) =>
           it.tools ? <Tools key={it.key} evs={it.evs} /> : <Event key={it.key} e={it.evs[0]} allowed={outcomes.get(it.evs[0].id)} offline={!s.current!.m.up} />,
         )}
-      {pending.map((e) =>
-        e.from ? <Report key={e.id} e={e} pending /> : <div key={e.id} className="user pending" title="queued">{e.text}</div>,
-      )}
+      {[...queued.values()].map((e) => {
+        if (e.from) return <Report key={e.id} e={e} pending />;
+        const { m, id: chat } = s.current!;
+        return (
+          <Queued
+            key={e.id}
+            text={e.text}
+            label="queued"
+            hold={() => send(m, { type: "hold", chat, id: e.id })}
+            save={(t) => send(m, { type: "edit", chat, id: e.id, text: t })}
+            remove={() => send(m, { type: "unqueue", chat, id: e.id })}
+          />
+        );
+      })}
       {outbox
         .filter((o) => s.current && o.machine === s.current.m.name && o.msg.chat === s.current.id)
-        .map((o) => <div key={o.msg.id} className="user pending" title="waits for the machine to come back">{o.msg.text}</div>)}
+        .map((o) => (
+          <Queued
+            key={o.msg.id}
+            text={o.msg.text}
+            label="offline"
+            hold={() => editOutbox(o.msg.id, { held: true })}
+            save={(t) => editOutbox(o.msg.id, { held: false, text: t ?? undefined })}
+            remove={() => editOutbox(o.msg.id, null)}
+          />
+        ))}
       {s.notes.map((n, i) => <div key={`n${i}`} className={n.cls}>{n.text}</div>)}
     </div>
   );

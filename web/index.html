@@ -22,7 +22,9 @@
   @media (prefers-reduced-motion: reduce) { .dot.working { animation: none; } }
   main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
   #log { flex: 1; overflow: auto; padding: 8px 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
-  .user { font-weight: 600; margin-top: 8px; } .pending { opacity: 0.5; } .pending::after { content: " (queued)"; font-weight: normal; } .tool { color: #666; font-family: monospace; }
+  .user { font-weight: 600; margin-top: 8px; } .pending { opacity: 0.5; } .pending .tag { font-weight: normal; }
+  .act { border: none; background: none; cursor: pointer; color: #06c; font: inherit; font-weight: normal; opacity: 0; } .pending:hover .act, .act:focus-visible { opacity: 1; }
+  .editing { margin-top: 8px; gap: 4px; align-items: flex-start; } .tool { color: #666; font-family: monospace; }
   #more { color: #06c; cursor: pointer; margin-bottom: 8px; }
   .approval { border: 1px solid #e0b040; border-radius: 6px; padding: 6px 8px; margin: 4px 0; }
   .approval button { margin: 4px 4px 0 0; }
