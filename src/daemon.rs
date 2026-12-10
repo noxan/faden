@@ -142,8 +142,8 @@ fn load_settings() -> anyhow::Result<Settings> {
     }
 }
 
-pub async fn serve(port: u16, replace: bool) -> anyhow::Result<()> {
-    if replace && std::env::var_os("FADEN_DETACHED").is_none() {
+pub async fn serve(port: u16, replace: bool, detached: bool) -> anyhow::Result<()> {
+    if replace && !detached {
         return detach(port);
     }
     let daemon = Daemon {
@@ -186,7 +186,7 @@ fn detach(port: u16) -> anyhow::Result<()> {
         .open(&log_path)?;
     let child = std::process::Command::new(std::env::current_exe()?)
         .args(std::env::args_os().skip(1))
-        .env("FADEN_DETACHED", "1")
+        .arg("--detached")
         .process_group(0)
         .stdin(std::process::Stdio::null())
         .stdout(log.try_clone()?)

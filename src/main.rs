@@ -27,6 +27,9 @@ enum Cmd {
         /// Take over from a running daemon now, detached; its chats, interrupted turns included, resume here.
         #[arg(long)]
         replace: bool,
+        /// Set by --replace on the copy it starts; an env var would leak into harnesses.
+        #[arg(long, hide = true)]
+        detached: bool,
     },
     /// Start a chat (one harness process) and print its id.
     New {
@@ -67,7 +70,7 @@ async fn main() {
     let cli = Cli::parse();
     let port = cli.port;
     let res = match cli.cmd {
-        Cmd::Serve { replace } => daemon::serve(port, replace).await,
+        Cmd::Serve { replace, detached } => daemon::serve(port, replace, detached).await,
         Cmd::New {
             harness,
             name,
