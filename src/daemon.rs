@@ -902,6 +902,13 @@ fn record(d: &Daemon, chat: &str, event: Event) {
             c.info.busy = false;
             let _ = d.changed.send(());
         }
+        // A turn the harness starts itself (e.g. a background task finished) has no User event.
+        Event::Text { .. } | Event::ToolStarted { .. } | Event::ToolFinished { .. }
+            if !c.info.busy =>
+        {
+            c.info.busy = true;
+            let _ = d.changed.send(());
+        }
         Event::SessionStarted { session_id } if c.info.session.as_ref() != Some(session_id) => {
             c.info.session = Some(session_id.clone());
             new_session = true;
