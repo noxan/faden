@@ -13,6 +13,13 @@ until their terminal closes.
 
 Web: `bun install` once, then `bun dev`, then open `http://localhost:3000/#token=$(cat ~/.faden/token)`.
 
+Other machines (Iroh, end-to-end encrypted, direct where the network allows, else via a relay):
+on the daemon's machine `faden ticket`; on yours `faden connect <id> [--relay <url>] --local 7791`, then
+open the web UI with `#d=box:7791:<that machine's token>`. The ticket is an address, not a secret;
+the token is. `/mcp` is not reachable this way. Default relays are n0's public ones ("for development
+and testing"); set your own with `{"relay": "https://relay.example.com"}` in `~/.faden/settings.json`
+(no trailing dot: WebKit rejects it). Build without it: `cargo build --no-default-features`.
+
 Approvals: when a harness asks for permission, the web UI shows an Allow / Deny card (denied after 10
 minutes). Claude in `auto` mode rarely asks (its classifier decides itself); `manual` asks for
 anything not already allowed.

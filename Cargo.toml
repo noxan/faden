@@ -9,7 +9,13 @@ axum = { version = "0.8.9", features = ["ws"] }
 base64 = "0.22"
 clap = { version = "4.6.10", features = ["derive"] }
 futures-util = "=0.3.32"
+iroh = { version = "1.6", optional = true }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "process", "io-util", "sync", "net", "time"] }
 tokio-tungstenite = "0.30.0"
+
+[features]
+default = ["iroh"]
+# Reach the daemon from other machines (`faden ticket`, `faden connect`).
+iroh = ["dep:iroh"]

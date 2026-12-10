@@ -132,6 +132,9 @@ pub struct Settings {
     pub max_depth: usize,
     /// Web UI origins allowed besides localhost, e.g. "https://box.tailnet.ts.net".
     pub allowed_origins: Vec<String>,
+    /// Iroh relay URL, e.g. "https://relay.example.com" (no trailing dot: WebKit rejects it).
+    /// Unset: n0's public relays, which n0 calls "for development and testing".
+    pub relay: Option<String>,
 }
 
 impl Default for Settings {
@@ -140,11 +143,12 @@ impl Default for Settings {
             max_subagents: 10,
             max_depth: 2,
             allowed_origins: vec![],
+            relay: None,
         }
     }
 }
 
-fn load_settings() -> anyhow::Result<Settings> {
+pub fn load_settings() -> anyhow::Result<Settings> {
     let path = std::env::home_dir()
         .context("no home dir")?
         .join(".faden/settings.json");
@@ -171,6 +175,15 @@ pub async fn serve(port: u16, replace: bool, detached: bool) -> anyhow::Result<(
         .route("/mcp/{chat}", post(crate::mcp::handle))
         .with_state(daemon.clone());
     let listener = bind(port, replace).await?;
+    // After binding: the old daemon, holding the same Iroh key, is gone. No `/mcp` remotely.
+    #[cfg(feature = "iroh")]
+    crate::remote::listen(
+        port,
+        daemon.settings.relay.clone(),
+        Router::new()
+            .route("/", get(upgrade))
+            .with_state(daemon.clone()),
+    );
     // Old harness credentials: dead with the old daemon, rewritten for every chat started.
     let _ = std::fs::remove_dir_all(state_dir(port).join("mcp"));
     for sub in ["events", "queue", "mcp"] {
@@ -248,6 +261,8 @@ fn shutdown(d: Daemon) {
         .status();
     // ponytail: fixed grace period; poll the children if a harness needs longer.
     std::thread::sleep(std::time::Duration::from_secs(1));
+    #[cfg(feature = "iroh")]
+    crate::remote::close();
     eprintln!("faden: exiting for the new daemon");
     std::process::exit(0);
 }
@@ -1484,7 +1499,7 @@ fn unresolved(log: &[Event]) -> Vec<String> {
 }
 
 /// All of one daemon's state; per port, so a test daemon never touches the real one.
-fn state_dir(port: u16) -> PathBuf {
+pub fn state_dir(port: u16) -> PathBuf {
     let home = std::env::home_dir().expect("home dir");
     home.join(format!(".faden/{port}"))
 }

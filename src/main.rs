@@ -6,6 +6,8 @@ mod daemon;
 mod event;
 mod mcp;
 mod proto;
+#[cfg(feature = "iroh")]
+mod remote;
 mod tree;
 
 use clap::{Parser, Subcommand};
@@ -70,6 +72,21 @@ enum Cmd {
     /// Edit a chat's todo list as a human; the agent is told with its next message.
     /// OP is JSON, e.g. '{"kind":"add","title":"x"}' (also rename, status, delete).
     Todo { chat: String, op: String },
+    /// Print this daemon's Iroh address, for `faden connect` on another machine.
+    #[cfg(feature = "iroh")]
+    Ticket,
+    /// Forward a local port to a remote daemon over Iroh; point the web UI or CLI at it.
+    #[cfg(feature = "iroh")]
+    Connect {
+        /// The remote daemon's id, from `faden ticket` there.
+        id: String,
+        /// The remote daemon's relay, if it uses its own.
+        #[arg(long)]
+        relay: Option<String>,
+        /// Local port to listen on.
+        #[arg(long, default_value_t = 7791)]
+        local: u16,
+    },
     /// Print a chat's events, then follow live.
     Watch {
         chat: String,
@@ -131,6 +148,12 @@ async fn main() {
             Err(e) => Err(anyhow::anyhow!("bad op: {e}")),
         },
         Cmd::Watch { chat, after } => client::watch(port, chat, after).await,
+        #[cfg(feature = "iroh")]
+        Cmd::Ticket => {
+            daemon::load_settings().and_then(|s| remote::ticket(port, s.relay.as_deref()))
+        }
+        #[cfg(feature = "iroh")]
+        Cmd::Connect { id, relay, local } => remote::connect(id, relay, local).await,
     };
     if let Err(e) = res {
         eprintln!("faden: {e:#}");
