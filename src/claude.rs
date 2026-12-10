@@ -75,10 +75,58 @@ pub fn parse_line(line: &str) -> Vec<Event> {
     }
 }
 
+/// The transcript of an existing session, as events: what a resumed chat starts with.
+pub fn history(session: &str) -> anyhow::Result<Vec<Event>> {
+    if session.is_empty()
+        || !session
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-')
+    {
+        bail!("bad session id {session:?}");
+    }
+    let projects = std::env::home_dir()
+        .context("no home dir")?
+        .join(".claude/projects");
+    for dir in std::fs::read_dir(&projects)
+        .with_context(|| format!("cannot read {}", projects.display()))?
+    {
+        let path = dir?.path().join(format!("{session}.jsonl"));
+        if let Ok(contents) = std::fs::read_to_string(&path) {
+            return Ok(history_from(&contents));
+        }
+    }
+    bail!("no transcript for session {session}")
+}
+
+/// Pure mapping of a transcript (`~/.claude/projects/*/<session>.jsonl`) to events.
+fn history_from(transcript: &str) -> Vec<Event> {
+    transcript
+        .lines()
+        .flat_map(|line| {
+            // Unparseable: the live process may be mid-write.
+            let Ok(v) = serde_json::from_str::<Value>(line) else {
+                return vec![];
+            };
+            if v["isSidechain"] == true || v["isMeta"] == true {
+                return vec![];
+            }
+            match (v["type"].as_str(), v["message"]["content"].as_str()) {
+                (Some("user"), Some(text)) => vec![Event::User {
+                    id: str_of(&v["uuid"]),
+                    text: text.into(),
+                }],
+                (Some("user" | "assistant"), _) => parse_line(line),
+                _ => vec![], // attachment, api-request, mode, …
+            }
+        })
+        .collect()
+}
+
 /// Run a Claude session: one process, one turn per message from `inbox`, until `inbox` closes.
 pub async fn run(
     session: Option<String>,
     model: Option<String>,
+    permission_mode: String,
     cwd: PathBuf,
     mut inbox: mpsc::Receiver<Turn>,
     mut emit: impl FnMut(Event),
@@ -91,6 +139,8 @@ pub async fn run(
         "stream-json",
         "--output-format",
         "stream-json",
+        "--permission-mode",
+        &permission_mode,
     ]);
     if let Some(s) = &session {
         cmd.args(["--resume", s]);
@@ -224,5 +274,40 @@ mod tests {
             ]
         );
         assert!(matches!(parse_line("not json")[..], [Event::Error { .. }]));
+    }
+
+    #[test]
+    fn history_from_a_transcript() {
+        let transcript = r#"{"type":"mode","mode":"auto"}
+{"type":"user","uuid":"u1","message":{"role":"user","content":"hi"}}
+{"type":"user","uuid":"m1","isMeta":true,"message":{"role":"user","content":"<meta>"}}
+{"type":"attachment","attachment":{}}
+{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"hmm"},{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}
+{"type":"user","message":{"content":[{"tool_use_id":"t1","type":"tool_result","content":"a.txt"}]}}
+{"type":"assistant","isSidechain":true,"message":{"content":[{"type":"text","text":"subagent"}]}}
+{"type":"assistant","message":{"content":[{"type":"text","text":"one file"}]}}
+{"type":"assistant","message":{"con"#;
+        assert_eq!(
+            history_from(transcript),
+            vec![
+                Event::User {
+                    id: "u1".into(),
+                    text: "hi".into()
+                },
+                Event::ToolStarted {
+                    id: "t1".into(),
+                    name: "Bash".into(),
+                    input: json!({"command": "ls"})
+                },
+                Event::ToolFinished {
+                    id: "t1".into(),
+                    output: "a.txt".into(),
+                    is_error: false
+                },
+                Event::Text {
+                    text: "one file".into()
+                },
+            ]
+        );
     }
 }

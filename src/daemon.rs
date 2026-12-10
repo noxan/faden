@@ -124,9 +124,10 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
             harness,
             session,
             model,
+            permission_mode,
             cwd,
         } => Some(ServerMsg::Created {
-            chat: create(d, harness, session, model, cwd),
+            chat: create(d, harness, session, model, permission_mode, cwd),
         }),
         ClientMsg::List => {
             let chats = d
@@ -222,6 +223,7 @@ fn create(
     harness: Harness,
     session: Option<String>,
     model: Option<String>,
+    permission_mode: String,
     cwd: PathBuf,
 ) -> ChatInfo {
     let id = random_hex(4);
@@ -230,14 +232,25 @@ fn create(
         harness,
         session: session.clone(),
         model: model.clone(),
+        permission_mode: permission_mode.clone(),
         cwd: cwd.clone(),
         running: true,
+    };
+    // A resumed chat starts with the session's past turns.
+    // ponytail: Claude only; Codex rollouts (~/.codex/sessions) are not imported yet.
+    let log = match (harness, &session) {
+        (Harness::Claude, Some(s)) => claude::history(s).unwrap_or_else(|e| {
+            vec![Event::Error {
+                message: format!("history not loaded: {e:#}"),
+            }]
+        }),
+        _ => vec![],
     };
     let (inbox, inbox_rx) = mpsc::channel(32);
     let (live, _) = broadcast::channel(256);
     let chat = Chat {
         info: info.clone(),
-        log: vec![],
+        log,
         live,
         inbox,
     };
@@ -247,7 +260,9 @@ fn create(
     tokio::spawn(async move {
         let emit = |ev| record(&d, &id, ev);
         let res = match harness {
-            Harness::Claude => claude::run(session, model, cwd, inbox_rx, emit).await,
+            Harness::Claude => {
+                claude::run(session, model, permission_mode, cwd, inbox_rx, emit).await
+            }
             Harness::Codex => codex::run(session, model, cwd, inbox_rx, emit).await,
         };
         // ponytail: a dead harness stays dead; restart with resume comes with persistence.
