@@ -292,8 +292,10 @@ pub async fn run(
         "stream-json",
         "--permission-mode",
         &permission_mode,
+        // Echoes each message when Claude takes it up; see `Turn ends` below.
+        "--replay-user-messages",
     ]);
-    // Faden's tools (spawn, notify_parent), allowed without asking.
+    // Faden's tools (spawn, notify_parent, todos), allowed without asking.
     // `timeout` outlives an approval card (10 min); the HTTP default gives up after 5 idle minutes.
     let faden = serde_json::json!({"type": "http", "url": mcp_url, "timeout": 660_000});
     let mcp = serde_json::json!({"mcpServers": {"faden": faden}});
@@ -319,7 +321,7 @@ pub async fn run(
         &deny.to_string(),
         // Not the whole server: `approve` is for Claude Code's own permission prompts.
         "--allowedTools",
-        "mcp__faden__spawn,mcp__faden__notify_parent",
+        "mcp__faden__spawn,mcp__faden__notify_parent,mcp__faden__todos",
         "--permission-prompt-tool",
         "mcp__faden__approve",
     ]);
@@ -342,17 +344,40 @@ pub async fn run(
     let mut stdin = child.stdin.take().expect("piped");
     let mut lines = BufReader::new(child.stdout.take().expect("piped")).lines();
 
-    while let Some(turn) = inbox.recv().await {
+    loop {
+        // Claude also takes turns of its own (news of a background task): show them as they come.
+        let turn = tokio::select! {
+            turn = inbox.recv() => match turn {
+                Some(turn) => turn,
+                None => break,
+            },
+            line = lines.next_line() => {
+                let Some(line) = line? else {
+                    bail!("claude exited ({})", child.wait().await?);
+                };
+                parse_line(&line).into_iter().for_each(&mut emit);
+                continue;
+            }
+        };
         emit(turn.started());
-        let user = serde_json::json!({"type": "user", "message": {"role": "user", "content": turn.prompt()}});
+        let prompt = turn.prompt();
+        let user =
+            serde_json::json!({"type": "user", "message": {"role": "user", "content": prompt}});
         stdin.write_all(format!("{user}\n").as_bytes()).await?;
+        // Turn ends: at the first `result` that answers our message, not one of Claude's own.
+        let mut taken = false;
         'turn: loop {
             let Some(line) = lines.next_line().await? else {
                 let status = child.wait().await?;
                 bail!("claude exited ({status}) mid-turn");
             };
+            let v: Value = serde_json::from_str(&line).unwrap_or_default();
+            taken |= v["isReplay"] == true && v["message"]["content"] == prompt.as_str();
             for ev in parse_line(&line) {
                 let done = matches!(ev, Event::TurnCompleted { .. });
+                if done && !answers(&v, taken) {
+                    continue;
+                }
                 emit(ev);
                 if done {
                     break 'turn;
@@ -363,6 +388,12 @@ pub async fn run(
     drop(stdin); // EOF tells claude we're done; it exits cleanly
     child.wait().await?;
     Ok(())
+}
+
+/// Is this `result` line the answer to our message? Claude's own turns are tagged with an
+/// `origin`; our message may have joined one, in which case it was echoed (`taken`) first.
+fn answers(result: &Value, taken: bool) -> bool {
+    taken || result["origin"]["kind"] != "task-notification"
 }
 
 fn str_of(v: &Value) -> String {
@@ -451,6 +482,14 @@ mod tests {
             ]
         );
         assert!(matches!(parse_line("not json")[..], [Event::Error { .. }]));
+    }
+
+    #[test]
+    fn claudes_own_turns_do_not_end_ours() {
+        let own = json!({"type": "result", "origin": {"kind": "task-notification"}});
+        assert!(!answers(&own, false));
+        assert!(answers(&own, true)); // our message joined it
+        assert!(answers(&json!({"type": "result"}), false)); // no echo, e.g. a slash command
     }
 
     #[test]

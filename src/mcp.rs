@@ -2,7 +2,9 @@
 //! Every chat's harness is started with `http://127.0.0.1:<port>/mcp/<chat>?token=…`, where the
 //! token is that chat's own: it acts as that chat only, and never opens the human's WebSocket API.
 
-use crate::daemon::{Daemon, chat_token_ok, notify_parent, request_approval, spawn_subagent};
+use crate::daemon::{
+    Daemon, chat_token_ok, notify_parent, request_approval, set_todos, spawn_subagent,
+};
 use crate::proto::Harness;
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -93,6 +95,27 @@ fn tools() -> Value {
                 },
                 "required": ["text"]
             }
+        },
+        {
+            "name": "todos",
+            "description": "Keep the human's todo list for this chat; call it whenever an item starts, \
+                changes or finishes. Each call replaces the whole list.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "items": {"type": "array", "items": {
+                        "type": "object",
+                        "properties": {
+                            "title": {"type": "string"},
+                            "status": {"type": "string", "enum": ["open", "running", "waiting", "done"]},
+                            "agent": {"type": "string", "description": "Name or chat id of the sub-agent on it."},
+                            "note": {"type": "string"}
+                        },
+                        "required": ["title", "status"]
+                    }}
+                },
+                "required": ["items"]
+            }
         }
     ])
 }
@@ -135,6 +158,7 @@ fn call(d: &Daemon, chat: &str, name: &Value, args: &Value) -> Value {
             let flag = |k: &str| args[k].as_bool().unwrap_or(false);
             notify_parent(d, chat, text, flag("wake"), flag("attention"))
         }
+        "todos" => set_todos(d, chat, args["items"].clone()),
         other => Err(format!("unknown tool {other}")),
     };
     let (text, is_error) = match res {

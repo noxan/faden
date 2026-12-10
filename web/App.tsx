@@ -1,6 +1,7 @@
 import { FormEvent, Fragment, memo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { marked } from "marked";
 import DOMPurify from "dompurify";
+import { board, stateOf, type Todo, todoRows } from "./board";
 import { group } from "./group";
 import { type Ev, PAGE, editOutbox, getVersion, isOpen, machines, open, outbox, post, restore, s, send, subscribe } from "./store";
 
@@ -109,7 +110,7 @@ function ChatLink({ id, name, status }: { id: string; name?: string; status?: bo
   const m = s.current!.m;
   const c = m.list.find((c) => c.id === id);
   const label = name ?? (c?.name || c?.cwd.split("/").pop() || id);
-  const state = !c ? "removed" : c.archived ? "archived" : !c.running ? "stopped" : c.busy ? "working" : "idle";
+  const state = c ? stateOf(c) : "removed";
   return (
     <>
       {status && <Dot state={c?.running ? state : "stopped"} />}
@@ -123,7 +124,11 @@ function ChatLink({ id, name, status }: { id: string; name?: string; status?: bo
 // One that needs the human starts open and marked.
 function Report({ e, pending }: { e: Ev; pending?: boolean }) {
   return (
-    <details className={`report${e.attention ? " attention" : ""}${pending ? " pending" : ""}`} open={!!e.attention}>
+    <details
+      className={`report${e.attention ? " attention" : ""}${pending ? " pending" : ""}`}
+      data-from={e.from}
+      open={!!e.attention}
+    >
       <summary>
         ↳ <ChatLink id={e.from} />
         {e.attention && <b> · needs you</b>}
@@ -189,6 +194,87 @@ function Tools({ evs }: { evs: Ev[] }) {
     <details className={failed ? "tool error" : "tool"}>
       <summary>{`${names.length} tool call${names.length === 1 ? "" : "s"}: ${[...new Set(names)].join(", ")}`}</summary>
       {evs.map((e, i) => <Event key={i} e={e} />)}
+    </details>
+  );
+}
+
+// Expand and scroll to a sub-agent's latest report: the last one of theirs in the log.
+function showReport(from: string) {
+  const el = [...document.querySelectorAll<HTMLDetailsElement>("#log .report:not(.pending)")].findLast((el) => el.dataset.from === from);
+  if (!el) return;
+  el.open = true;
+  el.scrollIntoView({ block: "nearest" });
+}
+
+// The open chat's todo list and sub-agents, pinned above the log.
+function Board() {
+  const [shown, setShown] = useState(localStorage.getItem("faden.board") === "open");
+  if (!s.current) return null;
+  const { m, id } = s.current;
+  const rows = board(m.chats[id]?.evs ?? [], m.list, id);
+  const todos: Todo[] = m.list.find((c) => c.id === id)?.todos ?? [];
+  if (!rows.length && !todos.length) return null;
+  const { items, others } = todoRows(todos, rows, m.list);
+  const open = todos.filter((t) => t.status !== "done").length;
+  const name = (id: string) => (
+    <>
+      <Dot state={rows.find((r) => r.id === id)!.state.replace("archived", "stopped")} />
+      <ChatLink id={id} />
+    </>
+  );
+  return (
+    <details
+      id="board"
+      open={shown}
+      onToggle={(e) => {
+        localStorage.setItem("faden.board", e.currentTarget.open ? "open" : "closed");
+        setShown(e.currentTarget.open);
+      }}
+    >
+      <summary>
+        {[todos.length && `Todos (${open}/${todos.length})`, rows.length && `Sub-agents (${rows.length})`].filter(Boolean).join(" · ")}
+      </summary>
+      {items.length > 0 && (
+        <table className="todos">
+          <thead>
+            <tr><th>#</th><th>Todo</th><th>Agent</th><th>Status</th></tr>
+          </thead>
+          <tbody>
+            {items.map((t, i) => (
+              <tr key={i} className={t.status === "done" ? "done" : undefined}>
+                <td>{i + 1}</td>
+                <td title={t.note ? `${t.title}\n${t.note}` : t.title}>
+                  {t.title}
+                  {t.note && <span className="note">{` · ${t.note}`}</span>}
+                </td>
+                <td>{t.sub ? name(t.sub.id) : (t.agent ?? "—")}</td>
+                <td>
+                  {t.status}
+                  {t.sub?.attention && <button className="text" onClick={() => showReport(t.sub!.id)}><b> · needs you</b></button>}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {others.length > 0 && <table>
+        <thead>
+          <tr><th>Name</th><th>Task</th><th>State</th><th>Latest report</th></tr>
+        </thead>
+        <tbody>
+          {others.map((r) => (
+            <tr key={r.id} className={r.state === "archived" ? "archived" : undefined}>
+              <td>{name(r.id)}</td>
+              <td title={r.task}>{r.task ?? "—"}</td>
+              <td>{r.state}</td>
+              <td title={r.report}>
+                {r.attention && <b>needs you · </b>}
+                {r.report === undefined ? "—" : <button className="text" onClick={() => showReport(r.id)}>{r.report}</button>}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>}
     </details>
   );
 }
@@ -440,6 +526,7 @@ export function App() {
         <Nav />
       </nav>
       <main>
+        <Board />
         <Log />
         <Compose />
       </main>

@@ -18,8 +18,8 @@ minutes). Claude in `auto` mode rarely asks (its classifier decides itself); `ma
 anything not already allowed.
 
 Security: `~/.faden/token` is the human's key to everything (CLI, web UI, approvals); keep it out
-of shared links. Each harness gets its own token instead, good only for its chat's `spawn` and
-`notify_parent`, passed in a 0600 file rather than on the command line. A Codex chat (sandboxed)
+of shared links. Each harness gets its own token instead, good only for its chat's `spawn`,
+`notify_parent` and `todos`, passed in a 0600 file rather than on the command line. A Codex chat (sandboxed)
 can only start Codex sub-agents. Claude chats are told not to read `~/.faden/token`, but that is
 a speed bump: **an unsandboxed agent running as your user can read the token and do anything you
 can, including answering its own approvals**, as can one that edits Faden's own code. Approvals

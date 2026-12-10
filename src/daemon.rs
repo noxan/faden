@@ -1,7 +1,7 @@
 //! `faden serve`: owns harness processes and their event logs. Clients talk to it over a
 //! WebSocket on 127.0.0.1; a browser closing or a CLI exiting never touches a running agent.
 
-use crate::event::Event;
+use crate::event::{Event, Todo};
 use crate::proto::{ChatInfo, ClientMsg, Harness, ServerMsg, Turn, Upload, sub_agent_line};
 use crate::{claude, codex};
 use anyhow::Context;
@@ -166,6 +166,7 @@ pub async fn serve(port: u16, replace: bool, detached: bool) -> anyhow::Result<(
             .mode(0o700) // transcripts: only this user may read them
             .create(state_dir(port).join(sub))?;
     }
+    sweep(port); // after binding: no live daemon owns this port's harnesses
     restore(&daemon)?; // after binding: a second daemon must not start the same agents
     tokio::spawn(discover(daemon.clone()));
     eprintln!("faden: listening on ws://127.0.0.1:{port}");
@@ -236,6 +237,21 @@ fn shutdown(d: Daemon) {
     std::thread::sleep(std::time::Duration::from_secs(1));
     eprintln!("faden: exiting for the new daemon");
     std::process::exit(0);
+}
+
+/// Stop harnesses a killed daemon left behind; they would work on beside the resumed ones.
+/// Claude's argv names its MCP config under this port's state dir. Codex needs none: it exits
+/// when stdin closes.
+fn sweep(port: u16) {
+    let pattern = format!(r"--mcp-config .*/\.faden/{port}/mcp/");
+    let found = std::process::Command::new("pkill")
+        .args(["-TERM", "-f", "--", &pattern])
+        .status()
+        .is_ok_and(|s| s.success());
+    if found {
+        eprintln!("faden: stopped harnesses left by the last daemon");
+        std::thread::sleep(Duration::from_secs(1)); // same grace as `shutdown`
+    }
 }
 
 #[derive(Deserialize)]
@@ -566,6 +582,7 @@ fn create(
         archived: false,
         auto_name,
         watch,
+        todos: vec![],
     };
     start(d, info, true)
 }
@@ -738,7 +755,14 @@ fn start(d: &Daemon, info: ChatInfo, check: bool) -> Result<ChatInfo, String> {
         };
         // ponytail: a dead harness stays dead; restart with resume comes with persistence.
         let error = res.err().map(|e| format!("{e:#}"));
-        if parent.is_some() {
+        // Archiving stops the harness on purpose; only an unexpected exit is news to the parent.
+        let archived = d
+            .chats
+            .lock()
+            .unwrap()
+            .get(&id)
+            .is_some_and(|c| c.info.archived);
+        if parent.is_some() && !archived {
             let why = error.as_deref().unwrap_or("exited");
             let _ = notify_parent(&d, &id, &format!("sub-agent stopped: {why}"), false, false);
         }
@@ -1051,6 +1075,18 @@ pub fn notify_parent(
     }
 }
 
+/// The `todos` tool: replace `chat`'s todo list.
+pub fn set_todos(d: &Daemon, chat: &str, items: Value) -> Result<String, String> {
+    let items: Vec<Todo> = serde_json::from_value(items).map_err(|e| format!("bad items: {e}"))?;
+    // The list rides along in every chat listing, so keep it a todo list.
+    if items.len() > 100 {
+        return Err("too many items (max 100): drop finished ones".into());
+    }
+    let n = items.len();
+    record(d, chat, Event::Todos { items });
+    Ok(format!("saved {n} items"))
+}
+
 /// Show an approval card in `chat` and wait for the human's answer. No answer means deny.
 pub async fn request_approval(d: &Daemon, chat: &str, tool: String, input: Value) -> bool {
     let id = random_hex(8);
@@ -1149,7 +1185,7 @@ fn record(d: &Daemon, chat: &str, event: Event) {
     let Some(c) = chats.get_mut(chat) else {
         return;
     };
-    let mut new_session = false;
+    let mut save_list = false;
     if let Event::User { text, .. } = &event
         && c.info.auto_name
     {
@@ -1192,12 +1228,16 @@ fn record(d: &Daemon, chat: &str, event: Event) {
         }
         Event::SessionStarted { session_id } if c.info.session.as_ref() != Some(session_id) => {
             c.info.session = Some(session_id.clone());
-            new_session = true;
+            save_list = true;
+        }
+        Event::Todos { items } => {
+            c.info.todos = items.clone();
+            save_list = true;
         }
         _ => {}
     }
     push(d.port, c, event);
-    if new_session {
+    if save_list {
         save(d.port, &chats);
         let _ = d.changed.send(());
     }
@@ -1664,6 +1704,7 @@ mod tests {
             archived: false,
             auto_name: false,
             watch: false,
+            todos: vec![],
         }
     }
 
@@ -1947,6 +1988,24 @@ mod tests {
         );
         let suffix = Some("https://box.ts.net.evil.example");
         assert_eq!(ok(None, p, suffix), Err(StatusCode::FORBIDDEN));
+    }
+
+    #[test]
+    fn sweep_stops_only_this_ports_harnesses() {
+        let fake = |port: u16| {
+            let config = format!("/home/x/.faden/{port}/mcp/abc.json");
+            std::process::Command::new("sh")
+                .args(["-c", "read _", "claude", "--mcp-config", &config])
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .unwrap()
+        };
+        let (mut ours, mut other) = (fake(1), fake(2));
+        sweep(1);
+        assert!(!ours.wait().unwrap().success());
+        assert!(other.try_wait().unwrap().is_none());
+        other.kill().unwrap();
+        other.wait().unwrap();
     }
 
     #[test]

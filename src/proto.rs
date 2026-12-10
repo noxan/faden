@@ -1,6 +1,6 @@
 //! The client ⇄ daemon API: JSON text frames over one WebSocket.
 
-use crate::event::Event;
+use crate::event::{Event, Todo};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -42,6 +42,9 @@ pub struct ChatInfo {
     /// Mirrors a Claude session run elsewhere (e.g. a terminal): read-only, takes no messages.
     #[serde(default)]
     pub watch: bool,
+    /// The latest `Todos` event, here so clients need not load the log back to it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub todos: Vec<Todo>,
 }
 
 /// One human message waiting for its turn.
