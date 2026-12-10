@@ -9,6 +9,7 @@
   main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
   #log { flex: 1; overflow: auto; padding: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
   .user { font-weight: 600; margin-top: 12px; } .tool { color: #666; font-family: monospace; }
+  #more { color: #06c; cursor: pointer; margin-bottom: 8px; }
   .error { color: #c00; } .end { border-bottom: 1px solid #eee; margin: 8px 0; }
   form { display: flex; } input { flex: 1; padding: 10px; font: inherit; }
 </style>
@@ -18,7 +19,8 @@
   const params = new URLSearchParams(location.hash.slice(1)); // #token=…&port=…
   const ws = new WebSocket(`ws://127.0.0.1:${params.get("port") ?? 7777}/?token=${params.get("token")}`);
   const send = (msg) => ws.send(JSON.stringify(msg));
-  const events = {}; // chat id → [event], in seq order
+  const chats = {}; // chat id → { first: seq of evs[0], evs: [event] }; older pages load on demand
+  const PAGE = 100;
   let current = null;
 
   ws.onopen = () => send({ type: "list" });
@@ -27,9 +29,19 @@
     const msg = JSON.parse(data);
     if (msg.type === "chats") showChats(msg.chats);
     if (msg.type === "error") line("error", msg.message);
-    if (msg.type === "event" && msg.seq > (events[msg.chat]?.length ?? 0)) {
-      events[msg.chat].push(msg.event);
-      if (msg.chat === current) render(msg.event);
+    const c = chats[msg.chat];
+    if (msg.type === "event" && c) {
+      const fresh = c.first === null;
+      c.first ??= msg.seq;
+      if (msg.seq !== c.first + c.evs.length) return; // duplicate
+      c.evs.push(msg.event);
+      // The first event of a chat with older history also brings the "Load earlier" link.
+      if (msg.chat === current) fresh && c.first > 1 ? redraw(false) : render(msg.event);
+    }
+    if (msg.type === "history" && c) {
+      c.evs = msg.events.concat(c.evs);
+      c.first = msg.first_seq;
+      if (msg.chat === current) redraw(true);
     }
   };
 
@@ -53,10 +65,27 @@
 
   function open(chat) {
     current = chat;
-    document.getElementById("log").replaceChildren();
-    if (events[chat]) return events[chat].forEach(render);
-    events[chat] = [];
-    send({ type: "subscribe", chat, after_seq: 0 }); // whole history, then live
+    if (!chats[chat]) {
+      chats[chat] = { first: null, evs: [] };
+      send({ type: "subscribe", chat, after_seq: null, tail: PAGE }); // latest page, then live
+    }
+    redraw(false);
+  }
+
+  // Re-render the open chat; `keep` holds the view in place when older events are prepended.
+  function redraw(keep) {
+    const log = document.getElementById("log");
+    const fromBottom = log.scrollHeight - log.scrollTop;
+    log.replaceChildren();
+    const c = chats[current];
+    if (c.first > 1) {
+      const more = log.appendChild(document.createElement("div"));
+      more.id = "more";
+      more.textContent = `Load earlier (${c.first - 1} more)`;
+      more.onclick = () => send({ type: "history", chat: current, before_seq: c.first, limit: PAGE });
+    }
+    c.evs.forEach(render);
+    log.scrollTop = keep ? log.scrollHeight - fromBottom : log.scrollHeight;
   }
 
   function render(e) {
