@@ -23,6 +23,21 @@ function Nav() {
               {depth ? "└ " : ""}
               <Dot state={!c.running ? "stopped" : c.busy ? "working" : "idle"} />
               {`${c.name || c.cwd.split("/").pop()} · ${c.harness} · ${c.id}${c.running ? "" : " (stopped)"}`}
+              {!c.busy && (
+                <button
+                  className="rm"
+                  aria-label={`remove ${c.name || c.id}`}
+                  title="remove"
+                  onClick={(ev) => {
+                    ev.stopPropagation();
+                    if (!confirm(`Remove ${c.name || c.id}? Its log is deleted.`)) return;
+                    if (isOpen(m, c.id)) s.current = null;
+                    send(m, { type: "remove", chat: c.id });
+                  }}
+                >
+                  ×
+                </button>
+              )}
             </div>
             {m.list.filter((k) => k.parent === c.id).map((k) => row(k, depth + 1))}
           </Fragment>
