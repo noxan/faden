@@ -98,7 +98,18 @@ pub enum ClientMsg {
         chat: String,
         id: String,
         text: String,
+        /// Saved on the daemon's machine; their paths are appended to `text`.
+        #[serde(default)]
+        files: Vec<Upload>,
     },
+}
+
+/// A file sent with a message.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Upload {
+    pub name: String,
+    /// Base64 of the file's bytes.
+    pub data: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

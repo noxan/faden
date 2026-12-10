@@ -129,6 +129,7 @@ pub async fn send(port: u16, chat: String, text: String) -> anyhow::Result<bool>
     .await?;
     let id = random_hex(8);
     conn.send(ClientMsg::Send {
+        files: vec![],
         chat,
         id: id.clone(),
         text,

@@ -2,7 +2,7 @@
 //! WebSocket on 127.0.0.1; a browser closing or a CLI exiting never touches a running agent.
 
 use crate::event::Event;
-use crate::proto::{ChatInfo, ClientMsg, Harness, ServerMsg, Turn};
+use crate::proto::{ChatInfo, ClientMsg, Harness, ServerMsg, Turn, Upload};
 use crate::{claude, codex};
 use anyhow::Context;
 use axum::Router;
@@ -11,6 +11,7 @@ use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::{get, post};
+use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -298,7 +299,15 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
             std::thread::spawn(|| shutdown(d));
             None
         }
-        ClientMsg::Send { chat, id, text } => enqueue(d, &chat, id, text).err().map(error),
+        ClientMsg::Send {
+            chat,
+            id,
+            text,
+            files,
+        } => attach(d, &chat, text, files)
+            .and_then(|text| enqueue(d, &chat, id, text))
+            .err()
+            .map(error),
         ClientMsg::Archive { chat } => archive(d, &chat).err().map(error),
         ClientMsg::Remove { chat } => Some(remove(d, &chat).map_or_else(error, |_| list(d))),
     }
@@ -581,6 +590,48 @@ fn remove(d: &Daemon, chat: &str) -> Result<(), String> {
 }
 
 /// Queue a turn, prefixed with any pending sub-agent notes.
+/// Most a message may carry; base64 in one WebSocket frame must stay under axum's 16 MiB.
+const MAX_UPLOAD: usize = 10 << 20;
+
+/// Save a message's files under the state dir and list their paths after its text.
+fn attach(d: &Daemon, chat: &str, text: String, files: Vec<Upload>) -> Result<String, String> {
+    if files.is_empty() {
+        return Ok(text);
+    }
+    // `chat` names a folder below: only an existing chat id may.
+    if !d.chats.lock().unwrap().contains_key(chat) {
+        return Err(format!("no chat {chat}"));
+    }
+    let mut bytes = vec![];
+    for f in &files {
+        let data = base64::engine::general_purpose::STANDARD
+            .decode(&f.data)
+            .map_err(|e| format!("{}: not base64: {e}", f.name))?;
+        bytes.push(data);
+    }
+    if bytes.iter().map(Vec::len).sum::<usize>() > MAX_UPLOAD {
+        return Err("files over 10 MB in one message".into());
+    }
+    let dir = state_dir(d.port).join("attachments").join(chat);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot save files: {e}"))?;
+    let mut text = if text.is_empty() {
+        "Attached files:".to_string()
+    } else {
+        format!("{text}\n\nAttached files:")
+    };
+    for (f, data) in files.iter().zip(bytes) {
+        // Only the last path part, so a name can't climb out of the folder.
+        let name = Path::new(&f.name)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "file".into());
+        let path = dir.join(format!("{}-{name}", random_hex(4)));
+        std::fs::write(&path, data).map_err(|e| format!("cannot save {name}: {e}"))?;
+        text += &format!("\n- {}", path.display());
+    }
+    Ok(text)
+}
+
 fn enqueue(d: &Daemon, chat: &str, id: String, text: String) -> Result<(), String> {
     let mut chats = d.chats.lock().unwrap();
     let c = chats.get_mut(chat).ok_or(format!("no chat {chat}"))?;
