@@ -504,7 +504,7 @@ function Log() {
 const cwdKey = (i: number) => `faden.cwd.${machines[i].name}`;
 const savedCwd = (i: number) => localStorage.getItem(cwdKey(i)) ?? "~/workspace/";
 
-// New chat in any folder (the daemon checks it; ~ is its home), or add the folder as a repo.
+// New chat in any folder (the daemon checks it; ~ is its home).
 // The folder is remembered; workspaces' own ＋ buttons use the harness picked here.
 function NewChat() {
   const [machine, setMachine] = useState(Math.min(+(localStorage.getItem("faden.machine") ?? 0), machines.length - 1));
@@ -532,14 +532,28 @@ function NewChat() {
       </select>
       <input placeholder="~/workspace/repo" required value={cwd} onChange={(e) => setCwd(e.target.value)} />
       <button disabled={!machines[machine].up}>New chat</button>
-      <button
-        type="button"
-        disabled={!machines[machine].up || !cwd.trim()}
-        onClick={() => (localStorage.setItem(cwdKey(machine), cwd.trim()), send(machines[machine], { type: "add_repo", path: cwd.trim() }))}
-      >
-        Add repo
-      </button>
     </form>
+  );
+}
+
+// Settings, folded at the very bottom of the sidebar: add a repo on a machine.
+function Settings() {
+  const [machine, setMachine] = useState(0);
+  const [path, setPath] = useState("~/workspace/");
+  const submit = (ev: FormEvent) => (ev.preventDefault(), send(machines[machine], { type: "add_repo", path: path.trim() }));
+  return (
+    <details id="settings">
+      <summary className="view">Settings</summary>
+      <form onSubmit={submit}>
+        {machines.length > 1 && (
+          <select value={machine} onChange={(e) => setMachine(+e.target.value)}>
+            {machines.map((m, i) => <option key={m.name} value={i}>{m.name}</option>)}
+          </select>
+        )}
+        <input placeholder="~/workspace/repo" required value={path} onChange={(e) => setPath(e.target.value)} />
+        <button disabled={!machines[machine].up}>Add repo</button>
+      </form>
+    </details>
   );
 }
 
@@ -693,6 +707,7 @@ export function App() {
       <nav ref={nav}>
         <NewChat />
         <Nav />
+        <Settings />
       </nav>
       <main>
         <Board />
