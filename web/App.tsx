@@ -332,6 +332,17 @@ function Compose() {
     setText("");
     setFiles([]);
   };
+  // An archived chat takes no messages: say so, and offer the way back instead of a dead box.
+  const info = s.current && s.current.m.list.find((c) => c.id === s.current!.id);
+  if (info?.archived) {
+    const { m, id } = s.current!;
+    return (
+      <div className="banner">
+        This chat is archived.
+        <button disabled={!m.up} onClick={() => restore(m, id)}>Restore</button>
+      </div>
+    );
+  }
   return (
     <>
       {files.length > 0 && (
