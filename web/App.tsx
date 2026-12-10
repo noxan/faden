@@ -20,7 +20,7 @@ function Nav() {
               title={c.cwd}
               onClick={() => open(m, c.id)}
             >
-              {`${depth ? "└ " : ""}${c.name || c.cwd.split("/").pop()} · ${c.harness} · ${c.id}${c.running ? "" : " (stopped)"}${c.busy ? " (working)" : ""}`}
+              {`${depth ? "└ " : ""}${c.name || c.cwd.split("/").pop()} · ${c.harness} · ${c.id}${c.running ? "" : " (stopped)"}`}
               {c.busy && <span className="busy" role="status" aria-label="working" title="working" />}
             </div>
             {m.list.filter((k) => k.parent === c.id).map((k) => row(k, depth + 1))}
