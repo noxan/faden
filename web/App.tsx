@@ -24,7 +24,9 @@ function Nav() {
               >
                 {depth ? "└ " : ""}
                 <Dot state={!c.running ? "stopped" : c.busy ? "working" : "idle"} />
-                <span className="label">{`${c.name || c.cwd.split("/").pop()} · ${c.harness} · ${c.id}${c.running || c.archived ? "" : " (stopped)"}`}</span>
+                <span className="label" title={`${c.name}\n${c.cwd}`}>
+                  {`${c.name || c.cwd.split("/").pop()} · ${c.harness} · ${c.id}${c.running || c.archived ? "" : " (stopped)"}`}
+                </span>
                 {!c.busy && !c.archived && (
                   <button
                     className="rm"
