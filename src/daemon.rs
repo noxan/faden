@@ -442,9 +442,14 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
                 events: c.log[start..end].to_vec(),
             })
         }
-        ClientMsg::Approve { chat, id, allow, answers } => {
-            approve(d, &chat, &id, allow.then_some(answers)).err().map(error)
-        }
+        ClientMsg::Approve {
+            chat,
+            id,
+            allow,
+            answers,
+        } => approve(d, &chat, &id, allow.then_some(answers))
+            .err()
+            .map(error),
         ClientMsg::Shutdown => {
             let d = d.clone();
             std::thread::spawn(|| shutdown(d));

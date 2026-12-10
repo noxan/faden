@@ -188,6 +188,9 @@ mod tests {
         assert_eq!(decision(None, input)["behavior"], "deny");
         let ask = json!({"questions": []});
         let picks = json!({"Which?": "A"});
-        assert_eq!(decision(Some(picks.clone()), ask)["updatedInput"]["answers"], picks);
+        assert_eq!(
+            decision(Some(picks.clone()), ask)["updatedInput"]["answers"],
+            picks
+        );
     }
 }
