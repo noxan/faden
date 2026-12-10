@@ -3,6 +3,7 @@
 
 use crate::event::{Event, Todo, TodoOp};
 use crate::proto::{ChatInfo, ClientMsg, Harness, ServerMsg, Turn, Upload, sub_agent_line};
+use crate::tree::{Tree, Workspace, git, git_of};
 use crate::{claude, codex};
 use anyhow::Context;
 use axum::Router;
@@ -112,6 +113,8 @@ impl Inbox {
 #[derive(Clone)]
 pub struct Daemon {
     chats: Arc<Mutex<HashMap<String, Chat>>>,
+    /// Repos, projects, workspaces. Never locked while `chats` is.
+    tree: Arc<Mutex<Tree>>,
     pub token: Arc<String>,
     settings: Arc<Settings>,
     port: u16,
@@ -157,6 +160,7 @@ pub async fn serve(port: u16, replace: bool, detached: bool) -> anyhow::Result<(
     }
     let daemon = Daemon {
         chats: Default::default(),
+        tree: Arc::new(Mutex::new(load_tree(port)?)),
         token: Arc::new(load_or_create_token()?),
         settings: Arc::new(load_settings()?),
         port,
@@ -393,6 +397,7 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
             model,
             permission_mode,
             cwd,
+            workspace,
             parent,
             watch,
         } => Some(
@@ -404,6 +409,7 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
                 model,
                 permission_mode,
                 cwd,
+                workspace,
                 parent,
                 watch,
             ) {
@@ -412,6 +418,15 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
             },
         ),
         ClientMsg::List => Some(list(d)),
+        ClientMsg::AddRepo { path } => Some(add_repo(d, &path).map_or_else(error, |_| list(d))),
+        ClientMsg::NewWorkspace {
+            project,
+            name,
+            harness,
+        } => Some(match new_workspace(d, &project, &name, harness) {
+            Ok(chat) => ServerMsg::Created { chat },
+            Err(message) => error(message),
+        }),
         ClientMsg::Subscribe {
             chat,
             after_seq,
@@ -570,12 +585,24 @@ fn create(
     model: Option<String>,
     permission_mode: String,
     cwd: PathBuf,
+    workspace: Option<String>,
     parent: Option<String>,
     watch: bool,
 ) -> Result<ChatInfo, String> {
     if watch && (!matches!(harness, Harness::Claude) || session.is_none()) {
         return Err("watch needs a claude session".into());
     }
+    let cwd = match &workspace {
+        Some(w) => d
+            .tree
+            .lock()
+            .unwrap()
+            .workspace(w)
+            .ok_or(format!("no workspace {w}"))?
+            .path
+            .clone(),
+        None => expand(&cwd),
+    };
     // Clients may be browsers that can't resolve paths: insist on an existing absolute folder.
     if !cwd.is_absolute() || !cwd.is_dir() {
         return Err(format!(
@@ -588,6 +615,10 @@ fn create(
         "" => ship_name(&d.chats.lock().unwrap()),
         n => n.to_string(),
     };
+    let workspace = match workspace {
+        Some(w) => Some(w),
+        None => place(d, &cwd, parent.as_deref()),
+    };
     let info = ChatInfo {
         id: random_hex(4),
         name,
@@ -596,6 +627,7 @@ fn create(
         model,
         permission_mode,
         cwd,
+        workspace,
         parent,
         running: true,
         busy: false,
@@ -955,7 +987,9 @@ pub fn spawn_subagent(
         )
     };
     let branch = format!("faden/{name}");
-    let path = worktree(&repo_dir(repo, cwd)?, name, &branch)?;
+    let home = std::env::home_dir().ok_or("no home dir")?;
+    let path = home.join(".faden/workspaces").join(name);
+    worktree(&repo_dir(repo, cwd)?, &path, &branch)?;
     let chat = create(
         d,
         harness,
@@ -964,9 +998,21 @@ pub fn spawn_subagent(
         model,
         mode,
         path.clone(),
+        None,
         Some(parent.into()),
         false,
     )?;
+    if let Some(ws) = &chat.workspace {
+        let mut tree = d.tree.lock().unwrap();
+        if let Some(w) = tree
+            .workspaces
+            .iter_mut()
+            .find(|w| w.id == *ws && w.path == path)
+        {
+            w.parent_chat = Some(parent.into());
+        }
+        save_tree(d.port, &tree);
+    }
     let started = Event::SubagentStarted {
         chat: chat.id.clone(),
         name: name.into(),
@@ -1023,32 +1069,108 @@ fn check_name(name: &str) -> Result<(), String> {
     }
 }
 
-/// `git worktree add` of the repo containing `cwd`, at ~/.faden/workspaces/<name>.
-fn worktree(cwd: &Path, name: &str, branch: &str) -> Result<PathBuf, String> {
-    let git = |dir: &Path, args: &[&str]| {
-        let out = std::process::Command::new("git")
-            .arg("-C")
-            .arg(dir)
-            .args(args)
-            .output();
-        match out {
-            Ok(o) if o.status.success() => {
-                Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
-            }
-            Ok(o) => Err(format!(
-                "git {}: {}",
-                args[0],
-                String::from_utf8_lossy(&o.stderr).trim()
-            )),
-            Err(e) => Err(format!("cannot run git: {e}")),
-        }
-    };
+/// `git worktree add` of the repo containing `cwd`, at `path`, on a new `branch`.
+fn worktree(cwd: &Path, path: &Path, branch: &str) -> Result<(), String> {
     let top = PathBuf::from(git(cwd, &["rev-parse", "--show-toplevel"])?);
-    let home = std::env::home_dir().ok_or("no home dir")?;
-    let path = home.join(".faden/workspaces").join(name);
     let p = path.to_str().ok_or("non-utf8 path")?;
     git(&top, &["worktree", "add", "-b", branch, p, "HEAD"])?;
-    Ok(path)
+    Ok(())
+}
+
+/// `~/x` → the daemon's home; browsers can't know it.
+fn expand(p: &Path) -> PathBuf {
+    match (p.strip_prefix("~"), std::env::home_dir()) {
+        (Ok(rest), Some(home)) => home.join(rest),
+        _ => p.to_path_buf(),
+    }
+}
+
+/// The workspace for a chat in `cwd` (see `Tree::place`), saved if changed. The tree stays
+/// locked across git, so two chats at once can't add the same repo twice.
+// ponytail: git runs on the caller's async task; a few ms per new chat.
+fn place(d: &Daemon, cwd: &Path, parent: Option<&str>) -> Option<String> {
+    let parent_ws = parent.and_then(|p| {
+        let chats = d.chats.lock().unwrap();
+        chats.get(p).and_then(|c| c.info.workspace.clone())
+    });
+    let mut tree = d.tree.lock().unwrap();
+    let before = tree.clone();
+    let ws = tree.place(cwd, git_of(cwd), parent_ws.as_deref(), &mut || {
+        random_hex(4)
+    });
+    if *tree != before {
+        save_tree(d.port, &tree);
+    }
+    ws
+}
+
+/// Add the repo at `path` (any folder in it) as a one-repo project.
+fn add_repo(d: &Daemon, path: &Path) -> Result<(), String> {
+    let path = expand(path)
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let g = git_of(&path).ok_or(format!("{} is not a git repo", path.display()))?;
+    git(&g.repo, &["rev-parse", "--verify", "HEAD"])
+        .map_err(|_| format!("{} has no commit yet", g.repo.display()))?;
+    let mut tree = d.tree.lock().unwrap();
+    tree.add_repo(&g.repo, &mut || random_hex(4));
+    save_tree(d.port, &tree);
+    drop(tree);
+    let _ = d.changed.send(());
+    Ok(())
+}
+
+/// A new branch `name` in a fresh worktree of `project`'s repo, then a chat in it.
+fn new_workspace(
+    d: &Daemon,
+    project: &str,
+    name: &str,
+    harness: Harness,
+) -> Result<ChatInfo, String> {
+    check_name(name)?;
+    let repo = {
+        let tree = d.tree.lock().unwrap();
+        if !tree.projects.iter().any(|p| p.id == project) {
+            return Err(format!("no project {project}"));
+        }
+        // ponytail: one repo per workspace; multi-repo needs a folder of worktrees.
+        match tree.repo_paths(project).as_slice() {
+            [r] => r.clone(),
+            _ => return Err("only one-repo projects get new workspaces for now".into()),
+        }
+    };
+    // Flat, like spawned worktrees: one name, one folder.
+    let home = std::env::home_dir().ok_or("no home dir")?;
+    let path = home.join(".faden/workspaces").join(name);
+    if path.exists() {
+        return Err(format!("{} exists already", path.display()));
+    }
+    worktree(&repo, &path, name)?;
+    let id = random_hex(4);
+    {
+        let mut tree = d.tree.lock().unwrap();
+        tree.workspaces.push(Workspace {
+            id: id.clone(),
+            project: project.into(),
+            name: name.into(),
+            branch: Some(name.into()),
+            path,
+            parent_chat: None,
+        });
+        save_tree(d.port, &tree);
+    }
+    create(
+        d,
+        harness,
+        String::new(),
+        None,
+        None,
+        "auto".into(),
+        PathBuf::new(),
+        Some(id),
+        None,
+        false,
+    )
 }
 
 /// Does `token` open `chat`'s MCP tools? Only that chat's own token does.
@@ -1380,8 +1502,17 @@ fn archive(d: &Daemon, chat: &str) -> Result<(), String> {
         c.info.archived = true;
         c.gate.closed = true;
         c.wake.notify_one();
-        let cwd = c.info.cwd.clone();
+        let (cwd, sub) = (c.info.cwd.clone(), c.info.parent.is_some());
         save(d.port, &chats);
+        // A human's workspace, or one another chat still works in, keeps its folder.
+        let shared = chats
+            .values()
+            .any(|o| !o.info.archived && o.info.cwd == cwd);
+        if !sub || shared {
+            drop(chats);
+            let _ = d.changed.send(());
+            return Ok(());
+        }
         cwd
     };
     let _ = d.changed.send(());
@@ -1550,7 +1681,16 @@ fn restore(d: &Daemon) -> anyhow::Result<()> {
         Ok(t) => t,
         Err(_) => return Ok(()), // first start
     };
-    let infos: Vec<ChatInfo> = serde_json::from_str(&text).context("bad saved chat list")?;
+    let mut infos: Vec<ChatInfo> = serde_json::from_str(&text).context("bad saved chat list")?;
+    // Chats from before workspaces, or whose workspace record is lost, get one now.
+    {
+        let mut tree = d.tree.lock().unwrap();
+        let before = tree.clone();
+        tree.migrate(&mut infos, git_of, &mut || random_hex(4));
+        if *tree != before {
+            save_tree(d.port, &tree); // before chats.json: no saved chat names a missing record
+        }
+    }
     for mut info in infos {
         info.busy = false; // a turn cut off by the restart is not running anymore
         info.waiting = false; // its approvals died with the old daemon
@@ -1605,6 +1745,7 @@ async fn discover(d: Daemon) {
                     None,
                     "auto".into(),
                     t.cwd.clone(),
+                    None,
                     None,
                     true,
                 )
@@ -1665,10 +1806,31 @@ async fn discover(d: Daemon) {
 }
 
 fn list(d: &Daemon) -> ServerMsg {
-    let chats = d.chats.lock().unwrap();
-    ServerMsg::Chats {
-        chats: chats.values().map(|c| c.info.clone()).collect(),
+    let chats = d
+        .chats
+        .lock()
+        .unwrap()
+        .values()
+        .map(|c| c.info.clone())
+        .collect();
+    let tree = d.tree.lock().unwrap().clone();
+    ServerMsg::Chats { chats, tree }
+}
+
+fn tree_path(port: u16) -> PathBuf {
+    state_dir(port).join("projects.json")
+}
+
+fn load_tree(port: u16) -> anyhow::Result<Tree> {
+    match std::fs::read_to_string(tree_path(port)) {
+        Ok(t) => serde_json::from_str(&t).context("bad projects.json"),
+        Err(_) => Ok(Tree::default()), // first start
     }
+}
+
+fn save_tree(port: u16, tree: &Tree) {
+    let json = serde_json::to_string_pretty(tree).expect("serialize tree");
+    write_atomic(&tree_path(port), &json);
 }
 
 fn error(message: String) -> ServerMsg {
@@ -1821,6 +1983,7 @@ mod tests {
             model: None,
             permission_mode: "auto".into(),
             cwd: "/".into(),
+            workspace: None,
             parent: parent.map(Into::into),
             running,
             busy: false,
@@ -1895,6 +2058,7 @@ mod tests {
     fn take_over_waits_for_the_terminal_to_close() {
         let d = Daemon {
             chats: Default::default(),
+            tree: Default::default(),
             token: Default::default(),
             settings: Default::default(),
             port: 0,
@@ -1927,6 +2091,7 @@ mod tests {
     async fn held_messages_wait_and_edits_apply() {
         let d = Daemon {
             chats: Default::default(),
+            tree: Default::default(),
             token: Default::default(),
             settings: Default::default(),
             port: 0,
@@ -1983,6 +2148,7 @@ mod tests {
     async fn approval_is_answered_once() {
         let d = Daemon {
             chats: Default::default(),
+            tree: Default::default(),
             token: Default::default(),
             settings: Default::default(),
             port: 0,
@@ -2024,6 +2190,7 @@ mod tests {
     async fn a_stale_agent_write_is_refused_once() {
         let d = Daemon {
             chats: Default::default(),
+            tree: Default::default(),
             token: Default::default(),
             settings: Default::default(),
             port: 0,

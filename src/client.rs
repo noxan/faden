@@ -103,6 +103,7 @@ pub async fn new(
         model,
         permission_mode,
         cwd,
+        workspace: None,
         parent,
         watch,
     })
@@ -142,7 +143,7 @@ pub async fn todo(port: u16, chat: String, op: TodoOp) -> anyhow::Result<()> {
     .await?;
     // No reply when it worked; an error would come before this one.
     conn.send(ClientMsg::List).await?;
-    let ServerMsg::Chats { chats } = conn.recv().await? else {
+    let ServerMsg::Chats { chats, .. } = conn.recv().await? else {
         bail!("unexpected reply");
     };
     let c = chats.into_iter().find(|c| c.id == chat);
@@ -154,7 +155,7 @@ pub async fn ls(port: u16) -> anyhow::Result<()> {
     let mut conn = Conn::open(port, false).await?;
     conn.send(ClientMsg::List).await?;
     match conn.recv().await? {
-        ServerMsg::Chats { chats } => {
+        ServerMsg::Chats { chats, .. } => {
             for c in chats {
                 out(serde_json::to_string(&c)?);
             }

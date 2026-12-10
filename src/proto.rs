@@ -1,6 +1,7 @@
 //! The client ⇄ daemon API: JSON text frames over one WebSocket.
 
 use crate::event::{Event, Todo, TodoOp};
+use crate::tree::Tree;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
@@ -24,6 +25,9 @@ pub struct ChatInfo {
     pub model: Option<String>,
     pub permission_mode: String,
     pub cwd: PathBuf,
+    /// The workspace it works in (`tree::Workspace` id); `None` = a folder outside any repo.
+    #[serde(default)]
+    pub workspace: Option<String>,
     /// The chat that spawned this one; `None` for a top-level chat.
     pub parent: Option<String>,
     /// False once the harness process has exited.
@@ -108,7 +112,12 @@ pub enum ClientMsg {
         session: Option<String>,
         model: Option<String>,
         permission_mode: String,
+        /// Ignored when `workspace` is given; `~/` is the daemon's home.
+        #[serde(default)]
         cwd: PathBuf,
+        /// Start in this workspace's folder.
+        #[serde(default)]
+        workspace: Option<String>,
         /// Start as a sub-agent of this chat (limits from settings apply).
         #[serde(default)]
         parent: Option<String>,
@@ -117,6 +126,16 @@ pub enum ClientMsg {
         watch: bool,
     },
     List,
+    /// Add a git repo (and its one-repo project); `~/` is the daemon's home.
+    AddRepo {
+        path: PathBuf,
+    },
+    /// A new branch `name` in a fresh worktree of `project`, with a chat started in it.
+    NewWorkspace {
+        project: String,
+        name: String,
+        harness: Harness,
+    },
     /// Stream a chat's events with `seq > after_seq`, then live. `None` = live only.
     /// `tail` instead starts with the last `tail` events.
     Subscribe {
@@ -208,6 +227,9 @@ pub enum ServerMsg {
     },
     Chats {
         chats: Vec<ChatInfo>,
+        /// Repos, projects and workspaces, for grouping the chats.
+        #[serde(flatten, default)]
+        tree: Tree,
     },
     Event {
         chat: String,

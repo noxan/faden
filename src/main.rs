@@ -6,6 +6,7 @@ mod daemon;
 mod event;
 mod mcp;
 mod proto;
+mod tree;
 
 use clap::{Parser, Subcommand};
 use proto::Harness;
