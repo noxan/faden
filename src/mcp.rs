@@ -72,7 +72,7 @@ fn tools() -> Value {
                 "properties": {
                     "name": {"type": "string", "description": "Short kebab-case name for the work, e.g. restart-resume or approval-cards."},
                     "task": {"type": "string", "description": "Complete, self-contained instructions."},
-                    "harness": {"type": "string", "enum": ["claude", "codex"], "default": "claude"},
+                    "harness": {"type": "string", "enum": ["claude", "codex"], "description": "Defaults to your own harness."},
                     "model": {"type": "string"},
                     "repo": {"type": "string", "description": "Absolute path to a git repo to work in; default: yours."}
                 },
@@ -121,8 +121,9 @@ fn call(d: &Daemon, chat: &str, name: &Value, args: &Value) -> Value {
     let res = match name.as_str().unwrap_or_default() {
         "spawn" => {
             let harness = match args["harness"].as_str() {
-                Some("codex") => Harness::Codex,
-                _ => Harness::Claude,
+                Some("codex") => Some(Harness::Codex),
+                Some("claude") => Some(Harness::Claude),
+                _ => None, // the parent's
             };
             let name = args["name"].as_str().unwrap_or_default();
             let task = args["task"].as_str().unwrap_or_default();

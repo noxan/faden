@@ -515,7 +515,7 @@ fn start(d: &Daemon, info: ChatInfo, check: bool) -> Result<ChatInfo, String> {
         if let (Some(p), true) = (&parent, check) {
             let infos: HashMap<&str, &ChatInfo> =
                 chats.iter().map(|(k, c)| (k.as_str(), &c.info)).collect();
-            check_spawn(&infos, p, &d.settings)?;
+            check_spawn(&infos, p, harness, &d.settings)?;
         }
         chats.insert(id.clone(), chat);
         if check {
@@ -637,7 +637,7 @@ pub fn spawn_subagent(
     parent: &str,
     name: &str,
     task: &str,
-    harness: Harness,
+    harness: Option<Harness>,
     model: Option<String>,
     repo: Option<&str>,
 ) -> Result<String, String> {
@@ -645,10 +645,14 @@ pub fn spawn_subagent(
         return Err("task is empty".into());
     }
     check_name(name)?;
-    let (cwd, mode) = {
+    let (cwd, mode, harness) = {
         let chats = d.chats.lock().unwrap();
         let p = &chats.get(parent).ok_or(format!("no chat {parent}"))?.info;
-        (p.cwd.clone(), p.permission_mode.clone())
+        (
+            p.cwd.clone(),
+            p.permission_mode.clone(),
+            harness.unwrap_or(p.harness),
+        )
     };
     let branch = format!("faden/{name}");
     let path = worktree(&repo_dir(repo, cwd)?, name, &branch)?;
@@ -843,9 +847,18 @@ fn approve(d: &Daemon, chat: &str, id: &str, allow: bool) -> Result<(), String> 
 }
 
 /// May `parent` get another sub-agent? Pure, so the limits are easy to test.
-fn check_spawn(chats: &HashMap<&str, &ChatInfo>, parent: &str, s: &Settings) -> Result<(), String> {
+fn check_spawn(
+    chats: &HashMap<&str, &ChatInfo>,
+    parent: &str,
+    harness: Harness,
+    s: &Settings,
+) -> Result<(), String> {
     let mut depth = 1; // the new chat's level below its top-level ancestor
     let mut cur = chats.get(parent).ok_or(format!("no chat {parent}"))?;
+    // A child is never less confined than its parent: Codex runs sandboxed, Claude doesn't.
+    if matches!(cur.harness, Harness::Codex) && matches!(harness, Harness::Claude) {
+        return Err("a Codex chat can only start Codex sub-agents".into());
+    }
     while let Some(up) = &cur.parent {
         depth += 1;
         cur = chats.get(up.as_str()).ok_or(format!("no chat {up}"))?;
@@ -1285,16 +1298,20 @@ mod tests {
             info("a1", Some("a"), true),
         ];
         let chats: HashMap<&str, &ChatInfo> = all.iter().map(|c| (c.id.as_str(), c)).collect();
-        assert_eq!(check_spawn(&chats, "root", &s), Ok(())); // 1 running child
-        assert_eq!(check_spawn(&chats, "a", &s), Ok(())); // depth 2
-        assert!(check_spawn(&chats, "a1", &s).unwrap_err().contains("depth")); // depth 3
-        assert!(check_spawn(&chats, "nope", &s).is_err());
+        assert_eq!(check_spawn(&chats, "root", Harness::Claude, &s), Ok(())); // 1 running child
+        assert_eq!(check_spawn(&chats, "a", Harness::Claude, &s), Ok(())); // depth 2
+        assert!(
+            check_spawn(&chats, "a1", Harness::Claude, &s)
+                .unwrap_err()
+                .contains("depth")
+        ); // depth 3
+        assert!(check_spawn(&chats, "nope", Harness::Claude, &s).is_err());
         let full = Settings {
             max_subagents: 1,
             ..s
         };
         assert!(
-            check_spawn(&chats, "root", &full)
+            check_spawn(&chats, "root", Harness::Claude, &full)
                 .unwrap_err()
                 .contains("max_subagents")
         );
@@ -1450,6 +1467,16 @@ mod tests {
         for bad in ["", "src", "/no/such/dir"] {
             assert!(repo_dir(Some(bad), parent.clone()).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn codex_spawns_no_claude() {
+        let mut codex = info("x", None, true);
+        codex.harness = Harness::Codex;
+        let chats = HashMap::from([("x", &codex)]);
+        let s = Settings::default();
+        assert!(check_spawn(&chats, "x", Harness::Claude, &s).is_err());
+        assert_eq!(check_spawn(&chats, "x", Harness::Codex, &s), Ok(()));
     }
 
     #[test]
