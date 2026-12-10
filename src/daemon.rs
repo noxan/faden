@@ -658,7 +658,8 @@ fn enqueue(d: &Daemon, chat: &str, id: String, text: String) -> Result<(), Strin
     }
 }
 
-/// The `spawn` tool: a sub-agent of `parent` in a fresh worktree of the parent's repo.
+/// The `spawn` tool: a sub-agent of `parent` in a fresh worktree of `repo`, by default the
+/// parent's.
 pub fn spawn_subagent(
     d: &Daemon,
     parent: &str,
@@ -666,6 +667,7 @@ pub fn spawn_subagent(
     task: &str,
     harness: Harness,
     model: Option<String>,
+    repo: Option<&str>,
 ) -> Result<String, String> {
     if task.trim().is_empty() {
         return Err("task is empty".into());
@@ -677,7 +679,7 @@ pub fn spawn_subagent(
         (p.cwd.clone(), p.permission_mode.clone())
     };
     let branch = format!("faden/{name}");
-    let path = worktree(&cwd, name, &branch)?;
+    let path = worktree(&repo_dir(repo, cwd)?, name, &branch)?;
     let chat = create(
         d,
         harness,
@@ -709,6 +711,17 @@ pub fn spawn_subagent(
         chat.id,
         path.display()
     ))
+}
+
+/// Where to take a sub-agent's worktree from. Git itself rejects a folder outside any repo.
+fn repo_dir(repo: Option<&str>, parent: PathBuf) -> Result<PathBuf, String> {
+    let Some(repo) = repo else { return Ok(parent) };
+    let path = PathBuf::from(repo);
+    if path.is_absolute() && path.is_dir() {
+        Ok(path)
+    } else {
+        Err(format!("no such repo {repo} (use an absolute path)"))
+    }
 }
 
 /// Sub-agent names become folder and branch names: short kebab-case only.
@@ -1391,6 +1404,16 @@ mod tests {
         assert!(!is_local_origin("https://evil.example"));
         assert!(!is_local_origin("http://localhost.evil.example"));
         assert!(!is_local_origin("null"));
+    }
+
+    #[test]
+    fn repo_defaults_to_the_parents() {
+        let parent = PathBuf::from("/parent");
+        assert_eq!(repo_dir(None, parent.clone()), Ok(parent.clone()));
+        assert_eq!(repo_dir(Some("/"), parent.clone()), Ok("/".into()));
+        for bad in ["", "src", "/no/such/dir"] {
+            assert!(repo_dir(Some(bad), parent.clone()).is_err(), "{bad}");
+        }
     }
 
     #[test]
