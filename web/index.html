@@ -1,11 +1,14 @@
 <!doctype html>
-<!-- Minimal Faden client. Run `bun web/index.html`, open http://localhost:3000/#token=<~/.faden/token>[&port=<daemon port>]. -->
+<!-- Minimal Faden client. Run `bun web/index.html`, open
+     http://localhost:3000/#d=<name>:<port>:<token>[,<name>:<port>:<token>...]  (one entry per daemon)
+     or the single-daemon form http://localhost:3000/#token=<token>[&port=<port>]. -->
 <meta charset="utf-8" />
 <title>Faden</title>
 <style>
   body { font: 14px system-ui; margin: 0; display: flex; height: 100vh; }
   nav { width: 220px; flex-shrink: 0; border-right: 1px solid #ddd; overflow: auto; }
   nav div { padding: 8px; cursor: pointer; } nav .on { background: #eee; }
+  nav .machine { font-weight: 600; cursor: default; background: #f6f6f6; }
   main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
   #log { flex: 1; overflow: auto; padding: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
   .user { font-weight: 600; margin-top: 12px; } .tool { color: #666; font-family: monospace; }
@@ -16,87 +19,109 @@
   #new input { padding: 4px; min-width: 0; }
 </style>
 <nav>
-  <form id="new"><select><option>claude</option><option>codex</option></select><input placeholder="/absolute/folder" required /><button>New chat</button></form>
+  <form id="new"><select id="machine"></select><select id="harness"><option>claude</option><option>codex</option></select><input placeholder="/absolute/folder" required /><button>New chat</button></form>
   <div id="chats"></div>
 </nav>
 <main><div id="log"></div><form><input placeholder="Message" autofocus /></form></main>
 <script type="module">
-  const params = new URLSearchParams(location.hash.slice(1)); // #token=…&port=…
-  const url = `ws://127.0.0.1:${params.get("port") ?? 7777}/?token=${params.get("token")}`;
-  let ws;
-  const send = (msg) => ws.send(JSON.stringify(msg));
-  const chats = {}; // chat id → { first: seq of evs[0], evs: [event] }; older pages load on demand
+  // One connection per machine's daemon; each daemon only knows its own chats.
+  const params = new URLSearchParams(location.hash.slice(1));
+  const spec = params.get("d") ?? `local:${params.get("port") ?? 7777}:${params.get("token")}`;
+  const machines = spec.split(",").map((entry) => {
+    const [name, port, token] = entry.split(":");
+    // chats: chat id → { first: seq of evs[0], evs: [event] }; older pages load on demand
+    return { name, port, token, ws: null, up: false, list: [], chats: {} };
+  });
   const PAGE = 100;
-  let current = null;
+  let current = null; // { m, id }
+  const isOpen = (m, id) => current?.m === m && current.id === id;
+
+  function send(m, msg) {
+    if (m.ws?.readyState !== WebSocket.OPEN) return line("error", `${m.name} is offline`);
+    m.ws.send(JSON.stringify(msg));
+  }
 
   // Reconnect forever: a restarted daemon brings its chats back under the same ids.
-  function connect() {
-    ws = new WebSocket(url);
-    ws.onopen = () => {
-      document.title = "Faden";
-      for (const id in chats) delete chats[id]; // a new daemon numbers events anew
-      send({ type: "list" });
-      if (current) open(current);
+  function connect(m) {
+    m.ws = new WebSocket(`ws://127.0.0.1:${m.port}/?token=${m.token}`);
+    m.ws.onopen = () => {
+      m.up = true;
+      m.chats = {}; // a new daemon numbers events anew
+      send(m, { type: "list" });
+      if (current?.m === m) open(m, current.id);
+      status();
     };
-    ws.onclose = () => {
-      document.title = "Faden (reconnecting…)";
-      setTimeout(connect, 1000);
+    m.ws.onclose = () => {
+      m.up = false;
+      status();
+      setTimeout(() => connect(m), 1000);
     };
-    ws.onmessage = onMessage;
+    m.ws.onmessage = (ev) => onMessage(m, ev);
   }
-  connect();
+  machines.forEach(connect);
 
-  function onMessage({ data }) {
+  function status() {
+    const down = machines.filter((m) => !m.up).map((m) => m.name);
+    document.title = down.length ? `Faden (reconnecting ${down.join(", ")}…)` : "Faden";
+    drawNav();
+  }
+
+  function onMessage(m, { data }) {
     const msg = JSON.parse(data);
-    if (msg.type === "chats") showChats(msg.chats);
-    if (msg.type === "created") {
-      send({ type: "list" });
-      open(msg.chat.id);
+    if (msg.type === "chats") {
+      m.list = msg.chats;
+      drawNav();
     }
-    if (msg.type === "error") line("error", msg.message);
-    const c = chats[msg.chat];
+    if (msg.type === "created") {
+      send(m, { type: "list" });
+      open(m, msg.chat.id);
+    }
+    if (msg.type === "error") line("error", `${m.name}: ${msg.message}`);
+    const c = m.chats[msg.chat];
     if (msg.type === "event" && c) {
       const fresh = c.first === null;
       c.first ??= msg.seq;
       if (msg.seq !== c.first + c.evs.length) return; // duplicate
       c.evs.push(msg.event);
       // The first event of a chat with older history also brings the "Load earlier" link.
-      if (msg.chat === current) fresh && c.first > 1 ? redraw(false) : render(msg.event);
+      if (isOpen(m, msg.chat)) fresh && c.first > 1 ? redraw(false) : render(msg.event);
     }
     if (msg.type === "history" && c) {
       c.evs = msg.events.concat(c.evs);
       c.first = msg.first_seq;
-      if (msg.chat === current) redraw(true);
+      if (isOpen(m, msg.chat)) redraw(true);
     }
   }
 
-  function showChats(chats) {
-    // Tree: each chat under the chat that spawned it.
+  // Sidebar: each machine, then its chats as a tree (each chat under the chat that spawned it).
+  function drawNav() {
     const nav = document.getElementById("chats");
     nav.replaceChildren();
-    const ids = new Set(chats.map((c) => c.id));
-    const row = (c, depth) => {
-      const el = nav.appendChild(document.createElement("div"));
-      el.style.paddingLeft = `${8 + depth * 16}px`;
-      el.textContent = `${depth ? "└ " : ""}${c.harness} · ${c.cwd.split("/").pop()} · ${c.id}${c.running ? "" : " (stopped)"}`;
-      if (c.id === current) el.classList.add("on");
-      el.onclick = () => {
-        nav.querySelectorAll(".on").forEach((e) => e.classList.remove("on"));
-        el.classList.add("on");
-        open(c.id);
+    for (const m of machines) {
+      const head = nav.appendChild(document.createElement("div"));
+      head.className = "machine";
+      head.textContent = m.up ? m.name : `${m.name} (offline)`;
+      const ids = new Set(m.list.map((c) => c.id));
+      const row = (c, depth) => {
+        const el = nav.appendChild(document.createElement("div"));
+        el.style.paddingLeft = `${16 + depth * 16}px`;
+        el.textContent = `${depth ? "└ " : ""}${c.harness} · ${c.cwd.split("/").pop()} · ${c.id}${c.running ? "" : " (stopped)"}`;
+        if (isOpen(m, c.id)) el.classList.add("on");
+        el.onclick = () => open(m, c.id);
+        m.list.filter((k) => k.parent === c.id).forEach((k) => row(k, depth + 1));
       };
-      chats.filter((k) => k.parent === c.id).forEach((k) => row(k, depth + 1));
-    };
-    chats.filter((c) => !c.parent || !ids.has(c.parent)).forEach((c) => row(c, 0));
+      m.list.filter((c) => !c.parent || !ids.has(c.parent)).forEach((c) => row(c, 0));
+    }
   }
 
-  function open(chat) {
-    current = chat;
-    if (!chats[chat]) {
-      chats[chat] = { first: null, evs: [] };
-      send({ type: "subscribe", chat, after_seq: null, tail: PAGE }); // latest page, then live
+  function open(m, id) {
+    current = { m, id };
+    if (!m.chats[id]) {
+      m.chats[id] = { first: null, evs: [] };
+      send(m, { type: "subscribe", chat: id, after_seq: null, tail: PAGE }); // latest page, then live
     }
     redraw(false);
+    drawNav();
   }
 
   // Re-render the open chat; `keep` holds the view in place when older events are prepended.
@@ -104,12 +129,14 @@
     const log = document.getElementById("log");
     const fromBottom = log.scrollHeight - log.scrollTop;
     log.replaceChildren();
-    const c = chats[current];
+    const { m, id } = current;
+    const c = m.chats[id];
+    if (!c) return;
     if (c.first > 1) {
       const more = log.appendChild(document.createElement("div"));
       more.id = "more";
       more.textContent = `Load earlier (${c.first - 1} more)`;
-      more.onclick = () => send({ type: "history", chat: current, before_seq: c.first, limit: PAGE });
+      more.onclick = () => send(m, { type: "history", chat: id, before_seq: c.first, limit: PAGE });
     }
     c.evs.forEach(render);
     log.scrollTop = keep ? log.scrollHeight - fromBottom : log.scrollHeight;
@@ -135,21 +162,25 @@
   }
 
   // New chat: harness + absolute folder (the daemon checks it); the folder is remembered.
+  // ponytail: one remembered folder for all machines; per machine when their paths differ.
   const newForm = document.getElementById("new");
+  const pick = document.getElementById("machine");
+  machines.forEach((m) => pick.add(new Option(m.name)));
   newForm.querySelector("input").value = localStorage.getItem("faden.cwd") ?? "";
   newForm.onsubmit = (ev) => {
     ev.preventDefault();
     const cwd = newForm.querySelector("input").value.trim();
     localStorage.setItem("faden.cwd", cwd);
-    const harness = newForm.querySelector("select").value;
-    send({ type: "create", harness, session: null, model: null, permission_mode: "auto", cwd });
+    const harness = document.getElementById("harness").value;
+    const m = machines[pick.selectedIndex];
+    send(m, { type: "create", harness, session: null, model: null, permission_mode: "auto", cwd });
   };
 
   document.querySelector("main form").onsubmit = (ev) => {
     ev.preventDefault();
     const input = ev.target.querySelector("input");
     if (!current || !input.value) return;
-    send({ type: "send", chat: current, id: crypto.randomUUID(), text: input.value });
+    send(current.m, { type: "send", chat: current.id, id: crypto.randomUUID(), text: input.value });
     input.value = "";
   };
 </script>
