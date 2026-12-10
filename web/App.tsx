@@ -40,7 +40,7 @@ function Nav() {
                 {depth > 0 && <span className="branch">└</span>}
                 <Dot state={c.archived || !c.running ? "stopped" : c.busy ? "working" : "idle"} />
                 <span className="label" title={`${c.name}\n${c.cwd}`}>
-                  {`${c.name || c.cwd.split("/").pop()} · ${c.harness} · ${c.id}${c.archived ? " (archived)" : c.running ? "" : " (stopped)"}`}
+                  {`${c.name || c.cwd.split("/").pop()} · ${c.harness} · ${c.id}${c.archived ? " (archived)" : c.running ? "" : " (stopped)"}${c.watch ? " (read-only)" : ""}`}
                 </span>
                 {!c.busy && (
                   <button
@@ -401,7 +401,8 @@ export function App() {
       </nav>
       <main>
         <Log />
-        <Compose />
+        {/* A mirror of a terminal session takes no messages. */}
+        {!(s.current && s.current.m.list.find((c) => c.id === s.current!.id)?.watch) && <Compose />}
       </main>
     </>
   );

@@ -7,6 +7,8 @@ Run coding agents (Claude Code, Codex) on your machines, together.
     cargo run -- new claude --cwd ~/code/x  # prints a chat id; name it with a second argument
     cargo run -- send <chat> "hello"
     cargo run -- watch <chat>
+    cargo run -- local                      # Claude Code sessions open in a terminal here
+    cargo run -- new claude --watch --session <sessionId> --cwd <cwd>   # mirror one, read-only
 
 Web: `bun install` once, then `bun dev`, then open `http://localhost:3000/#token=$(cat ~/.faden/token)`.
 
