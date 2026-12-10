@@ -12,8 +12,13 @@
   #more { color: #06c; cursor: pointer; margin-bottom: 8px; }
   .error { color: #c00; } .end { border-bottom: 1px solid #eee; margin: 8px 0; }
   form { display: flex; } input { flex: 1; padding: 10px; font: inherit; }
+  #new { flex-wrap: wrap; gap: 4px; padding: 8px; border-bottom: 1px solid #ddd; }
+  #new input { padding: 4px; min-width: 0; }
 </style>
-<nav id="chats"></nav>
+<nav>
+  <form id="new"><select><option>claude</option><option>codex</option></select><input placeholder="/absolute/folder" required /><button>New chat</button></form>
+  <div id="chats"></div>
+</nav>
 <main><div id="log"></div><form><input placeholder="Message" autofocus /></form></main>
 <script type="module">
   const params = new URLSearchParams(location.hash.slice(1)); // #token=…&port=…
@@ -28,6 +33,10 @@
   ws.onmessage = ({ data }) => {
     const msg = JSON.parse(data);
     if (msg.type === "chats") showChats(msg.chats);
+    if (msg.type === "created") {
+      send({ type: "list" });
+      open(msg.chat.id);
+    }
     if (msg.type === "error") line("error", msg.message);
     const c = chats[msg.chat];
     if (msg.type === "event" && c) {
@@ -48,11 +57,13 @@
   function showChats(chats) {
     // Tree: each chat under the chat that spawned it.
     const nav = document.getElementById("chats");
+    nav.replaceChildren();
     const ids = new Set(chats.map((c) => c.id));
     const row = (c, depth) => {
       const el = nav.appendChild(document.createElement("div"));
       el.style.paddingLeft = `${8 + depth * 16}px`;
       el.textContent = `${depth ? "└ " : ""}${c.harness} · ${c.cwd.split("/").pop()} · ${c.id}${c.running ? "" : " (stopped)"}`;
+      if (c.id === current) el.classList.add("on");
       el.onclick = () => {
         nav.querySelectorAll(".on").forEach((e) => e.classList.remove("on"));
         el.classList.add("on");
@@ -107,7 +118,18 @@
     log.scrollTop = log.scrollHeight;
   }
 
-  document.querySelector("form").onsubmit = (ev) => {
+  // New chat: harness + absolute folder (the daemon checks it); the folder is remembered.
+  const newForm = document.getElementById("new");
+  newForm.querySelector("input").value = localStorage.getItem("faden.cwd") ?? "";
+  newForm.onsubmit = (ev) => {
+    ev.preventDefault();
+    const cwd = newForm.querySelector("input").value.trim();
+    localStorage.setItem("faden.cwd", cwd);
+    const harness = newForm.querySelector("select").value;
+    send({ type: "create", harness, session: null, model: null, permission_mode: "auto", cwd });
+  };
+
+  document.querySelector("main form").onsubmit = (ev) => {
     ev.preventDefault();
     const input = ev.target.querySelector("input");
     if (!current || !input.value) return;
