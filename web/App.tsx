@@ -407,10 +407,22 @@ function Compose() {
   );
 }
 
+// The favicon gets a dot, so a background tab shows the state: red needs you (an approval
+// waits), amber working, grey reconnecting; none when all is idle.
+const icon = document.querySelector<HTMLLinkElement>("link[rel=icon]")!;
+const plain = icon.getAttribute("href")!;
+function badge(chats: any[], down: boolean) {
+  const color = chats.some((c) => c.waiting) ? "e5484d" : down ? "999" : chats.some((c) => c.busy) ? "f5a524" : "";
+  const dot = color && `<circle cx='25' cy='25' r='6.5' fill='%23${color}' stroke='%23fff' stroke-width='2'/>`;
+  const href = plain.replace("</svg>", `${dot}</svg>`);
+  if (icon.getAttribute("href") !== href) icon.setAttribute("href", href);
+}
+
 export function App() {
   useSyncExternalStore(subscribe, getVersion);
   const down = machines.filter((m) => !m.up).map((m) => m.name);
   document.title = down.length ? `Faden (reconnecting ${down.join(", ")}…)` : "Faden";
+  badge(machines.flatMap((m) => m.list), down.length > 0);
   // The sidebar is resizable (CSS resize); remember the width the user dragged it to.
   const nav = useRef<HTMLElement>(null);
   useEffect(() => {
