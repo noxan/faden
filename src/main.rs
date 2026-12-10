@@ -1,4 +1,5 @@
 mod claude;
+mod codex;
 mod event;
 
 use clap::{Parser, Subcommand, ValueEnum};
@@ -31,6 +32,7 @@ enum Cmd {
 #[derive(Clone, ValueEnum)]
 enum Harness {
     Claude,
+    Codex,
 }
 
 fn print(ev: Event) {
@@ -54,6 +56,9 @@ async fn main() {
     let res = match harness {
         Harness::Claude => {
             claude::run_turn(session.as_deref(), model.as_deref(), &cwd, &message, emit).await
+        }
+        Harness::Codex => {
+            codex::run_turn(session.as_deref(), model.as_deref(), &cwd, &message, emit).await
         }
     };
     if let Err(e) = res {
