@@ -20,8 +20,9 @@ function Nav() {
               title={c.cwd}
               onClick={() => open(m, c.id)}
             >
-              {`${depth ? "└ " : ""}${c.name || c.cwd.split("/").pop()} · ${c.harness} · ${c.id}${c.running ? "" : " (stopped)"}`}
-              {c.busy && <span className="busy" role="status" aria-label="working" title="working" />}
+              {depth ? "└ " : ""}
+              <Dot state={!c.running ? "stopped" : c.busy ? "working" : "idle"} />
+              {`${c.name || c.cwd.split("/").pop()} · ${c.harness} · ${c.id}${c.running ? "" : " (stopped)"}`}
             </div>
             {m.list.filter((k) => k.parent === c.id).map((k) => row(k, depth + 1))}
           </Fragment>
@@ -35,6 +36,11 @@ function Nav() {
       })}
     </div>
   );
+}
+
+// Every chat's state at a glance: a ring that spins while a turn runs.
+function Dot({ state }: { state: string }) {
+  return <span className={`dot ${state}`} role="img" aria-label={state} title={state} />;
 }
 
 // The whole input, never cut off: the human must see what they allow.
