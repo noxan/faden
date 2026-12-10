@@ -1,7 +1,7 @@
 //! CLI commands that talk to the daemon. Each is a short WebSocket conversation.
 
 use crate::daemon::{PROTOCOL, random_hex, token_path};
-use crate::event::Event;
+use crate::event::{Event, TodoOp};
 use crate::proto::{ClientMsg, Harness, ServerMsg};
 use anyhow::{Context, bail};
 use futures_util::{SinkExt, StreamExt};
@@ -130,6 +130,24 @@ pub async fn rm(port: u16, chat: String) -> anyhow::Result<()> {
         ServerMsg::Error { message } => bail!(message),
         _ => Ok(()),
     }
+}
+
+/// Edit a chat's todo list as a human, then print the list.
+pub async fn todo(port: u16, chat: String, op: TodoOp) -> anyhow::Result<()> {
+    let mut conn = Conn::open(port, false).await?;
+    conn.send(ClientMsg::EditTodo {
+        chat: chat.clone(),
+        op,
+    })
+    .await?;
+    // No reply when it worked; an error would come before this one.
+    conn.send(ClientMsg::List).await?;
+    let ServerMsg::Chats { chats } = conn.recv().await? else {
+        bail!("unexpected reply");
+    };
+    let c = chats.into_iter().find(|c| c.id == chat);
+    out(serde_json::to_string(&c.map(|c| c.todos))?);
+    Ok(())
 }
 
 pub async fn ls(port: u16) -> anyhow::Result<()> {

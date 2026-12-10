@@ -61,6 +61,9 @@ enum Cmd {
     Rm { chat: String },
     /// Send a message to a chat and print its turn.
     Send { chat: String, message: String },
+    /// Edit a chat's todo list as a human; the agent is told with its next message.
+    /// OP is JSON, e.g. '{"kind":"add","title":"x"}' (also rename, status, delete).
+    Todo { chat: String, op: String },
     /// Print a chat's events, then follow live.
     Watch {
         chat: String,
@@ -104,6 +107,10 @@ async fn main() {
         Cmd::Send { chat, message } => match client::send(port, chat, message).await {
             Ok(true) => std::process::exit(1), // the turn failed; its error was printed
             other => other.map(|_| ()),
+        },
+        Cmd::Todo { chat, op } => match serde_json::from_str(&op) {
+            Ok(op) => client::todo(port, chat, op).await,
+            Err(e) => Err(anyhow::anyhow!("bad op: {e}")),
         },
         Cmd::Watch { chat, after } => client::watch(port, chat, after).await,
     };
