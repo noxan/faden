@@ -100,20 +100,64 @@ fn transcript(session: &str) -> anyhow::Result<PathBuf> {
     bail!("no transcript for session {session}")
 }
 
+/// A Claude Code session open in a terminal on this machine.
+pub struct Terminal {
+    pub session: String,
+    pub cwd: PathBuf,
+    pub name: String,
+}
+
+/// The sessions open in a terminal here, from `~/.claude/sessions/<pid>.json`.
+// shortcut: one `kill -0` process per session file; use libc::kill if scans get frequent or many.
+pub fn terminals() -> Vec<Terminal> {
+    let Some(dir) = std::env::home_dir().map(|h| h.join(".claude/sessions")) else {
+        return vec![];
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return vec![]; // no Claude Code here
+    };
+    entries
+        .filter_map(|e| {
+            let path = e.ok()?.path();
+            let v: Value = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
+            // "cli" is a human's terminal; faden's own harnesses run as "sdk-cli".
+            if v["entrypoint"] != "cli" || check_session_id(v["sessionId"].as_str()?).is_err() {
+                return None;
+            }
+            // A crashed process leaves its file behind.
+            let alive = std::process::Command::new("kill")
+                .args(["-0", &v["pid"].as_u64()?.to_string()])
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success());
+            alive.then(|| Terminal {
+                session: str_of(&v["sessionId"]),
+                cwd: PathBuf::from(str_of(&v["cwd"])),
+                name: str_of(&v["name"]),
+            })
+        })
+        .collect()
+}
+
 /// Follow a session another Claude process runs (e.g. in a terminal), read-only, by tailing its
-/// transcript, until `inbox` closes (the chat is archived).
-// shortcut: polls every second and never notices the other process exiting; watch the file and
-// ~/.claude/sessions if that matters.
+/// transcript, until `inbox` closes (archived, or the daemon saw the process exit).
+// shortcut: polls every second; watch the file if that lags.
 pub async fn mirror(
     session: &str,
     mut inbox: Inbox,
     mut emit: impl FnMut(Event),
 ) -> anyhow::Result<()> {
-    let path = transcript(session)?;
+    check_session_id(session)?;
+    let mut path = None; // a new session writes its transcript with its first message
     let mut done = 0; // bytes already emitted, always at a line end
     loop {
-        let bytes =
-            std::fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?;
+        if path.is_none() {
+            path = transcript(session).ok();
+        }
+        let bytes = match &path {
+            Some(p) => std::fs::read(p).with_context(|| format!("cannot read {}", p.display()))?,
+            None => vec![],
+        };
         // Only whole lines: the other process may be mid-write.
         let end = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
         if end > done {

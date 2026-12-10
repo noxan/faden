@@ -167,6 +167,7 @@ pub async fn serve(port: u16, replace: bool, detached: bool) -> anyhow::Result<(
             .create(state_dir(port).join(sub))?;
     }
     restore(&daemon)?; // after binding: a second daemon must not start the same agents
+    tokio::spawn(discover(daemon.clone()));
     eprintln!("faden: listening on ws://127.0.0.1:{port}");
     axum::serve(listener, app).await?;
     Ok(())
@@ -1390,6 +1391,61 @@ fn restore(d: &Daemon) -> anyhow::Result<()> {
     }
     save(d.port, &d.chats.lock().unwrap());
     Ok(())
+}
+
+/// Mirror every Claude Code session open in a terminal here, read-only, while it stays open.
+async fn discover(d: Daemon) {
+    loop {
+        let open = tokio::task::spawn_blocking(claude::terminals)
+            .await
+            .unwrap_or_default();
+        for t in &open {
+            let known = {
+                let chats = d.chats.lock().unwrap();
+                chats
+                    .values()
+                    .find(|c| c.info.session.as_ref() == Some(&t.session))
+                    .map(|c| c.info.clone())
+            };
+            let res = match known {
+                // Not a mirror (faden runs it), archived by a human, or already followed.
+                Some(info) if !info.watch || info.archived || info.running => Ok(()),
+                // Its terminal resumed it: follow again.
+                Some(mut info) => {
+                    info.running = true;
+                    start(&d, info, false).map(|_| save(d.port, &d.chats.lock().unwrap()))
+                }
+                None => create(
+                    &d,
+                    Harness::Claude,
+                    t.name.clone(),
+                    Some(t.session.clone()),
+                    None,
+                    "auto".into(),
+                    t.cwd.clone(),
+                    None,
+                    true,
+                )
+                .map(|_| ()),
+            };
+            if let Err(e) = res {
+                eprintln!("faden: cannot mirror session {}: {e}", t.session);
+            }
+        }
+        // Its terminal closed: stop following; the chat stays, readable.
+        for c in d.chats.lock().unwrap().values_mut() {
+            if c.info.watch
+                && c.info.running
+                && !open
+                    .iter()
+                    .any(|t| c.info.session.as_ref() == Some(&t.session))
+            {
+                c.gate.closed = true;
+                c.wake.notify_one();
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    }
 }
 
 fn list(d: &Daemon) -> ServerMsg {
