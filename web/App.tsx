@@ -42,6 +42,19 @@ function Nav() {
                     ×
                   </button>
                 )}
+                <button
+                  className="rm"
+                  disabled={!m.up}
+                  aria-label={`remove ${c.name || c.id}`}
+                  title="remove"
+                  onClick={(ev) => {
+                    ev.stopPropagation();
+                    const q = `Remove "${c.name || c.id}"? Its history is deleted, as are a clean sub-agent worktree and its merged branch.`;
+                    if (confirm(q)) send(m, { type: "remove", chat: c.id });
+                  }}
+                >
+                  🗑
+                </button>
               </div>
               {list.filter((k) => k.parent === c.id).map((k) => row(k, depth + 1))}
             </Fragment>

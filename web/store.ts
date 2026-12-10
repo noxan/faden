@@ -59,6 +59,15 @@ export function open(m: Machine, id: string) {
   bump();
 }
 
+// The open chat was removed (from here, the CLI or another page).
+function close() {
+  delete s.current!.m.chats[s.current!.id];
+  s.current = null;
+  s.notes = [];
+  params.delete("chat");
+  history.replaceState(null, "", `#${params}`);
+}
+
 let alive = true;
 // Reconnect forever: a restarted daemon brings its chats back under the same ids.
 function connect(m: Machine) {
@@ -86,7 +95,12 @@ import.meta.hot.dispose(() => {
 });
 
 function onMessage(m: Machine, msg: any) {
-  if (msg.type === "chats") m.list = msg.chats;
+  if (msg.type === "chats") {
+    // Only a chat that was listed before: a just-created one may not be listed yet.
+    const has = (list: any[]) => s.current?.m === m && list.some((c) => c.id === s.current!.id);
+    if (has(m.list) && !has(msg.chats)) close();
+    m.list = msg.chats;
+  }
   if (msg.type === "created") {
     send(m, { type: "list" });
     open(m, msg.chat.id);
