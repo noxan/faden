@@ -451,6 +451,24 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
         ClientMsg::Archive { chat } => Some(archive(d, &chat).map_or_else(error, |_| list(d))),
         ClientMsg::Unarchive { chat } => unarchive(d, &chat).err().map(error),
         ClientMsg::TakeOver { chat } => take_over(d, &chat).err().map(error),
+        ClientMsg::Reveal { chat } => {
+            let info = d.chats.lock().unwrap().get(&chat).map(|c| c.info.clone());
+            match info {
+                Some(i) if i.watch => {
+                    let session = i.session.unwrap_or_default();
+                    // osascript and `open` can take a moment; keep the connection loop free.
+                    let out = out.clone();
+                    tokio::task::spawn_blocking(move || {
+                        if let Err(e) = claude::reveal(&session, &i.cwd) {
+                            let _ = out.send(error(format!("{e:#}")));
+                        }
+                    });
+                    None
+                }
+                Some(_) => Some(error(format!("chat {chat} is not a terminal mirror"))),
+                None => Some(error(format!("no chat {chat}"))),
+            }
+        }
         // Recorded per connection in `connection`, which releases them when it ends.
         ClientMsg::Hold { chat, id } => hold(d, &chat, &id).err().map(error),
         ClientMsg::Edit { chat, id, text } => edit(d, &chat, &id, text).err().map(error),
@@ -544,6 +562,7 @@ fn create(
         parent,
         running: true,
         busy: false,
+        waiting: false,
         archived: false,
         auto_name,
         watch,
@@ -1159,6 +1178,11 @@ fn record(d: &Daemon, chat: &str, event: Event) {
             c.info.busy = false;
             let _ = d.changed.send(());
         }
+        // `approvals` changed just before these were recorded.
+        Event::ApprovalRequested { .. } | Event::ApprovalResolved { .. } => {
+            c.info.waiting = !c.approvals.is_empty();
+            let _ = d.changed.send(());
+        }
         // A turn the harness starts itself (e.g. a background task finished) has no User event.
         Event::Text { .. } | Event::ToolStarted { .. } | Event::ToolFinished { .. }
             if !c.info.busy =>
@@ -1403,6 +1427,7 @@ fn restore(d: &Daemon) -> anyhow::Result<()> {
     let infos: Vec<ChatInfo> = serde_json::from_str(&text).context("bad saved chat list")?;
     for mut info in infos {
         info.busy = false; // a turn cut off by the restart is not running anymore
+        info.waiting = false; // its approvals died with the old daemon
         let id = info.id.clone();
         if !info.archived
             && info.session.is_none()
@@ -1635,6 +1660,7 @@ mod tests {
             parent: parent.map(Into::into),
             running,
             busy: false,
+            waiting: false,
             archived: false,
             auto_name: false,
             watch: false,
@@ -1812,6 +1838,7 @@ mod tests {
             let (_, Event::ApprovalRequested { id, .. }) = events.recv().await.unwrap() else {
                 panic!("expected a request");
             };
+            assert!(d.chats.lock().unwrap()["a"].info.waiting);
             assert_eq!(approve(&d, "a", &id, true), Ok(()));
             assert!(approve(&d, "a", &id, false).is_err()); // already answered
             assert!(approve(&d, "a", "nope", true).is_err());
@@ -1819,6 +1846,7 @@ mod tests {
         let ask = request_approval(&d, "a", "Bash".into(), Value::Null);
         let (allowed, ()) = tokio::join!(ask, human);
         assert!(allowed);
+        assert!(!d.chats.lock().unwrap()["a"].info.waiting);
         let log = &d.chats.lock().unwrap()["a"].log;
         assert!(matches!(
             log.last(),

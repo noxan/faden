@@ -30,6 +30,9 @@ pub struct ChatInfo {
     /// A turn is running (between its User event and TurnCompleted).
     #[serde(default)]
     pub busy: bool,
+    /// An approval waits for a human.
+    #[serde(default)]
+    pub waiting: bool,
     /// Stopped for good by a human; its log stays readable.
     #[serde(default)]
     pub archived: bool,
@@ -153,6 +156,10 @@ pub enum ClientMsg {
     },
     /// Start an archived chat's harness again, resuming its session.
     Unarchive {
+        chat: String,
+    },
+    /// Show a mirrored session's terminal on the daemon's machine, reopening it if it closed.
+    Reveal {
         chat: String,
     },
     /// Turn a mirror whose terminal has closed into a chat faden runs, resuming its session.
