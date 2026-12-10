@@ -52,16 +52,18 @@ fn tools() -> Value {
         {
             "name": "spawn",
             "description": "Start a sub-agent: a separate Faden chat in its own git worktree and branch, \
-                working on `task` in parallel. It merges its own work into the default branch and reports back to you via \
+                working on `task` in parallel. `name` names its worktree folder and branch faden/<name>, and is how humans \
+                find it in the sidebar. It merges its own work into the default branch and reports back to you via \
                 notify_parent. Returns its chat id.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    "name": {"type": "string", "description": "Short kebab-case name for the work, e.g. restart-resume or approval-cards."},
                     "task": {"type": "string", "description": "Complete, self-contained instructions."},
                     "harness": {"type": "string", "enum": ["claude", "codex"], "default": "claude"},
                     "model": {"type": "string"}
                 },
-                "required": ["task"]
+                "required": ["name", "task"]
             }
         },
         {
@@ -88,9 +90,10 @@ fn call(d: &Daemon, chat: &str, name: &Value, args: &Value) -> Value {
                 Some("codex") => Harness::Codex,
                 _ => Harness::Claude,
             };
+            let name = args["name"].as_str().unwrap_or_default();
             let task = args["task"].as_str().unwrap_or_default();
             let model = args["model"].as_str().map(String::from);
-            spawn_subagent(d, chat, task, harness, model)
+            spawn_subagent(d, chat, name, task, harness, model)
         }
         "notify_parent" => {
             let text = args["text"].as_str().unwrap_or_default();

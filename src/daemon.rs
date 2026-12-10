@@ -444,6 +444,7 @@ fn enqueue(d: &Daemon, chat: &str, id: String, text: String) -> Result<(), Strin
 pub fn spawn_subagent(
     d: &Daemon,
     parent: &str,
+    name: &str,
     task: &str,
     harness: Harness,
     model: Option<String>,
@@ -451,14 +452,14 @@ pub fn spawn_subagent(
     if task.trim().is_empty() {
         return Err("task is empty".into());
     }
+    check_name(name)?;
     let (cwd, mode) = {
         let chats = d.chats.lock().unwrap();
         let p = &chats.get(parent).ok_or(format!("no chat {parent}"))?.info;
         (p.cwd.clone(), p.permission_mode.clone())
     };
-    let name = random_hex(4);
     let branch = format!("faden/{name}");
-    let path = worktree(&cwd, &name, &branch)?;
+    let path = worktree(&cwd, name, &branch)?;
     let chat = create(
         d,
         harness,
@@ -483,6 +484,23 @@ pub fn spawn_subagent(
         chat.id,
         path.display()
     ))
+}
+
+/// Sub-agent names become folder and branch names: short kebab-case only.
+fn check_name(name: &str) -> Result<(), String> {
+    let ok = (1..=40).contains(&name.len())
+        && name.split('-').all(|w| {
+            !w.is_empty()
+                && w.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        });
+    if ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "bad name {name:?}: use short kebab-case, e.g. restart-resume"
+        ))
+    }
 }
 
 /// `git worktree add` of the repo containing `cwd`, at ~/.faden/workspaces/<name>.
@@ -727,5 +745,14 @@ mod tests {
         assert!(!is_local_origin("https://evil.example"));
         assert!(!is_local_origin("http://localhost.evil.example"));
         assert!(!is_local_origin("null"));
+    }
+
+    #[test]
+    fn names() {
+        assert!(check_name("restart-resume").is_ok());
+        assert!(check_name("fix2").is_ok());
+        for bad in ["", "Restart", "a b", "-a", "a--b", "../x", "a/b"] {
+            assert!(check_name(bad).is_err(), "{bad}");
+        }
     }
 }
