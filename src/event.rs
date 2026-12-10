@@ -1,11 +1,16 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// What Faden shows for any harness. Each adapter maps its own wire format onto this.
 // ponytail: lives in the binary crate; split into `faden-proto` when the web UI needs TS types.
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
+    /// A human message, logged when its turn starts. `id` comes from the client.
+    User {
+        id: String,
+        text: String,
+    },
     SessionStarted {
         session_id: String,
     },
@@ -28,5 +33,9 @@ pub enum Event {
     },
     Error {
         message: String,
+    },
+    /// The harness process ended; `error` says why if it wasn't a clean shutdown.
+    Stopped {
+        error: Option<String>,
     },
 }

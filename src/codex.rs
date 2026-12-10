@@ -6,12 +6,14 @@
 //! - server requests: `{id, method, params}`, e.g. asking us to approve a command.
 
 use crate::event::Event;
+use crate::proto::Turn;
 use anyhow::{Context, anyhow, bail};
 use serde_json::{Value, json};
-use std::path::Path;
+use std::path::PathBuf;
 use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{ChildStdin, ChildStdout, Command};
+use tokio::sync::mpsc;
 
 /// Item types shown as tool steps. Messages, reasoning and hooks are handled or skipped elsewhere.
 const TOOL_ITEMS: [&str; 5] = [
@@ -142,18 +144,17 @@ impl Rpc {
     }
 }
 
-/// Run one turn: start `codex app-server`, open or resume a thread, send `text`, emit events.
-// ponytail: one process per turn; the daemon keeps it alive across turns.
-pub async fn run_turn(
-    session: Option<&str>,
-    model: Option<&str>,
-    cwd: &Path,
-    text: &str,
+/// Run a Codex session: one app-server, one thread, one turn per message from `inbox`.
+pub async fn run(
+    session: Option<String>,
+    model: Option<String>,
+    cwd: PathBuf,
+    mut inbox: mpsc::Receiver<Turn>,
     mut emit: impl FnMut(Event),
 ) -> anyhow::Result<()> {
     let mut child = Command::new("codex")
         .arg("app-server")
-        .current_dir(cwd)
+        .current_dir(&cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .kill_on_drop(true)
@@ -171,7 +172,7 @@ pub async fn run_turn(
         .await?;
     rpc.send(json!({"method": "initialized"})).await?;
 
-    let thread = match session {
+    let thread = match &session {
         Some(id) => {
             rpc.call(
                 "thread/resume",
@@ -190,29 +191,38 @@ pub async fn run_turn(
         session_id: thread_id.clone(),
     });
 
-    let input = json!([{"type": "text", "text": text}]);
-    rpc.call(
-        "turn/start",
-        json!({"threadId": thread_id, "input": input}),
-        emit,
-    )
-    .await?;
+    while let Some(turn) = inbox.recv().await {
+        emit(Event::User {
+            id: turn.id,
+            text: turn.text.clone(),
+        });
+        let input = json!([{"type": "text", "text": turn.text}]);
+        rpc.call(
+            "turn/start",
+            json!({"threadId": thread_id, "input": input}),
+            emit,
+        )
+        .await?;
 
-    // Usage arrives in its own notification just before turn/completed.
-    let mut usage = None;
-    loop {
-        let v = rpc.next(emit).await?;
-        if v["method"] == "thread/tokenUsage/updated" {
-            usage = Some(v["params"]["tokenUsage"]["last"].clone());
-        }
-        for ev in parse_notification(&v) {
-            if let Event::TurnCompleted { .. } = ev {
-                emit(Event::TurnCompleted { usage });
-                return Ok(()); // dropping `child` kills the app-server
+        // Usage arrives in its own notification just before turn/completed.
+        let mut usage = None;
+        'turn: loop {
+            let v = rpc.next(emit).await?;
+            if v["method"] == "thread/tokenUsage/updated" {
+                usage = Some(v["params"]["tokenUsage"]["last"].clone());
             }
-            emit(ev);
+            for ev in parse_notification(&v) {
+                if let Event::TurnCompleted { .. } = ev {
+                    emit(Event::TurnCompleted {
+                        usage: usage.take(),
+                    });
+                    break 'turn;
+                }
+                emit(ev);
+            }
         }
     }
+    Ok(()) // dropping `child` kills the app-server
 }
 
 #[cfg(test)]

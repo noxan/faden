@@ -1,25 +1,32 @@
 mod claude;
+mod client;
 mod codex;
+mod daemon;
 mod event;
+mod proto;
 
-use clap::{Parser, Subcommand, ValueEnum};
-use event::Event;
+use clap::{Parser, Subcommand};
+use proto::Harness;
 use std::path::PathBuf;
 
 #[derive(Parser)]
 #[command(about = "Faden: run coding agents on your machines, together")]
 struct Cli {
+    /// Daemon port.
+    #[arg(long, global = true, default_value_t = daemon::PORT)]
+    port: u16,
     #[command(subcommand)]
     cmd: Cmd,
 }
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Send one message to a harness and print its events as JSONL.
-    Run {
+    /// Run the daemon: owns agent processes; clients connect over a local WebSocket.
+    Serve,
+    /// Start a chat (one harness process) and print its id.
+    New {
         harness: Harness,
-        message: String,
-        /// Resume this session instead of starting a new one.
+        /// Resume this harness session instead of starting a new one.
         #[arg(long)]
         session: Option<String>,
         #[arg(long)]
@@ -27,47 +34,40 @@ enum Cmd {
         #[arg(long, default_value = ".")]
         cwd: PathBuf,
     },
-}
-
-#[derive(Clone, ValueEnum)]
-enum Harness {
-    Claude,
-    Codex,
-}
-
-fn print(ev: Event) {
-    println!("{}", serde_json::to_string(&ev).expect("serialize event"));
+    /// List chats.
+    Ls,
+    /// Send a message to a chat and print its turn.
+    Send { chat: String, message: String },
+    /// Print a chat's events, then follow live.
+    Watch {
+        chat: String,
+        /// Only events after this seq (0 = whole history).
+        #[arg(long, default_value_t = 0)]
+        after: u64,
+    },
 }
 
 #[tokio::main]
 async fn main() {
-    let Cmd::Run {
-        harness,
-        message,
-        session,
-        model,
-        cwd,
-    } = Cli::parse().cmd;
-    let mut failed = false;
-    let emit = |ev: Event| {
-        failed |= matches!(ev, Event::Error { .. });
-        print(ev);
-    };
-    let res = match harness {
-        Harness::Claude => {
-            claude::run_turn(session.as_deref(), model.as_deref(), &cwd, &message, emit).await
-        }
-        Harness::Codex => {
-            codex::run_turn(session.as_deref(), model.as_deref(), &cwd, &message, emit).await
-        }
+    let cli = Cli::parse();
+    let port = cli.port;
+    let res = match cli.cmd {
+        Cmd::Serve => daemon::serve(port).await,
+        Cmd::New {
+            harness,
+            session,
+            model,
+            cwd,
+        } => client::new(port, harness, session, model, cwd).await,
+        Cmd::Ls => client::ls(port).await,
+        Cmd::Send { chat, message } => match client::send(port, chat, message).await {
+            Ok(true) => std::process::exit(1), // the turn failed; its error was printed
+            other => other.map(|_| ()),
+        },
+        Cmd::Watch { chat, after } => client::watch(port, chat, after).await,
     };
     if let Err(e) = res {
-        print(Event::Error {
-            message: format!("{e:#}"),
-        });
-        failed = true;
-    }
-    if failed {
+        eprintln!("faden: {e:#}");
         std::process::exit(1);
     }
 }

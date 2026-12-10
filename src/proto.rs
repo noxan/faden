@@ -1,0 +1,74 @@
+//! The client ⇄ daemon API: JSON text frames over one WebSocket.
+
+use crate::event::Event;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum Harness {
+    Claude,
+    Codex,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatInfo {
+    pub id: String,
+    pub harness: Harness,
+    /// The harness's own session/thread id; known once the harness reports it.
+    pub session: Option<String>,
+    pub model: Option<String>,
+    pub cwd: PathBuf,
+    /// False once the harness process has exited.
+    pub running: bool,
+}
+
+/// One human message waiting for its turn.
+#[derive(Debug)]
+pub struct Turn {
+    pub id: String,
+    pub text: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ClientMsg {
+    /// Start a harness process; resume `session` if given.
+    Create {
+        harness: Harness,
+        session: Option<String>,
+        model: Option<String>,
+        cwd: PathBuf,
+    },
+    List,
+    /// Stream a chat's events with `seq > after_seq`, then live. `None` = live only.
+    Subscribe {
+        chat: String,
+        after_seq: Option<u64>,
+    },
+    /// Queue a message; turns run one at a time in order.
+    Send {
+        chat: String,
+        id: String,
+        text: String,
+    },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ServerMsg {
+    Created {
+        chat: ChatInfo,
+    },
+    Chats {
+        chats: Vec<ChatInfo>,
+    },
+    Event {
+        chat: String,
+        seq: u64,
+        event: Event,
+    },
+    Error {
+        message: String,
+    },
+}

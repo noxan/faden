@@ -1,12 +1,14 @@
 //! Claude Code adapter: one line of `claude -p --output-format stream-json --verbose` in, events out.
 
 use crate::event::Event;
+use crate::proto::Turn;
 use anyhow::{Context, bail};
 use serde_json::Value;
-use std::path::Path;
+use std::path::PathBuf;
 use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
+use tokio::sync::mpsc;
 
 /// Pure mapping of one stdout line. Unknown lines (hooks, rate limits, state changes) yield nothing.
 pub fn parse_line(line: &str) -> Vec<Event> {
@@ -73,13 +75,12 @@ pub fn parse_line(line: &str) -> Vec<Event> {
     }
 }
 
-/// Run one turn: start `claude`, send `text`, emit events until the turn completes.
-// ponytail: one process per turn; the daemon keeps it alive across turns (stdin stays open).
-pub async fn run_turn(
-    session: Option<&str>,
-    model: Option<&str>,
-    cwd: &Path,
-    text: &str,
+/// Run a Claude session: one process, one turn per message from `inbox`, until `inbox` closes.
+pub async fn run(
+    session: Option<String>,
+    model: Option<String>,
+    cwd: PathBuf,
+    mut inbox: mpsc::Receiver<Turn>,
     mut emit: impl FnMut(Event),
 ) -> anyhow::Result<()> {
     let mut cmd = Command::new("claude");
@@ -91,14 +92,14 @@ pub async fn run_turn(
         "--output-format",
         "stream-json",
     ]);
-    if let Some(s) = session {
+    if let Some(s) = &session {
         cmd.args(["--resume", s]);
     }
-    if let Some(m) = model {
+    if let Some(m) = &model {
         cmd.args(["--model", m]);
     }
     let mut child = cmd
-        .current_dir(cwd)
+        .current_dir(&cwd)
         // Started from inside Claude Code, these make the child act as a nested session.
         .env_remove("CLAUDECODE")
         .env_remove("CLAUDE_CODE_ENTRYPOINT")
@@ -107,25 +108,34 @@ pub async fn run_turn(
         .kill_on_drop(true)
         .spawn()
         .context("could not start `claude`: is Claude Code installed and on PATH?")?;
-
     let mut stdin = child.stdin.take().expect("piped");
-    let user = serde_json::json!({"type": "user", "message": {"role": "user", "content": text}});
-    stdin.write_all(format!("{user}\n").as_bytes()).await?;
-
     let mut lines = BufReader::new(child.stdout.take().expect("piped")).lines();
-    while let Some(line) = lines.next_line().await? {
-        for ev in parse_line(&line) {
-            let done = matches!(ev, Event::TurnCompleted { .. });
-            emit(ev);
-            if done {
-                drop(stdin); // EOF tells claude we're done; it exits cleanly
-                child.wait().await?;
-                return Ok(());
+
+    while let Some(turn) = inbox.recv().await {
+        emit(Event::User {
+            id: turn.id,
+            text: turn.text.clone(),
+        });
+        let user =
+            serde_json::json!({"type": "user", "message": {"role": "user", "content": turn.text}});
+        stdin.write_all(format!("{user}\n").as_bytes()).await?;
+        'turn: loop {
+            let Some(line) = lines.next_line().await? else {
+                let status = child.wait().await?;
+                bail!("claude exited ({status}) mid-turn");
+            };
+            for ev in parse_line(&line) {
+                let done = matches!(ev, Event::TurnCompleted { .. });
+                emit(ev);
+                if done {
+                    break 'turn;
+                }
             }
         }
     }
-    let status = child.wait().await?;
-    bail!("claude exited ({status}) before the turn finished")
+    drop(stdin); // EOF tells claude we're done; it exits cleanly
+    child.wait().await?;
+    Ok(())
 }
 
 fn str_of(v: &Value) -> String {

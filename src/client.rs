@@ -1,0 +1,150 @@
+//! CLI commands that talk to the daemon. Each is a short WebSocket conversation.
+
+use crate::daemon::{random_hex, token_path};
+use crate::event::Event;
+use crate::proto::{ClientMsg, Harness, ServerMsg};
+use anyhow::{Context, bail};
+use futures_util::{SinkExt, StreamExt};
+use std::path::PathBuf;
+use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+
+struct Conn(WebSocketStream<MaybeTlsStream<TcpStream>>);
+
+impl Conn {
+    async fn open(port: u16) -> anyhow::Result<Self> {
+        let token = std::fs::read_to_string(token_path())
+            .context("no daemon token: start the daemon with `faden serve`")?;
+        let url = format!("ws://127.0.0.1:{port}/?token={}", token.trim());
+        let (ws, _) = tokio_tungstenite::connect_async(url)
+            .await
+            .context("cannot reach the daemon: is `faden serve` running?")?;
+        Ok(Self(ws))
+    }
+
+    async fn send(&mut self, msg: ClientMsg) -> anyhow::Result<()> {
+        self.0
+            .send(Message::Text(serde_json::to_string(&msg)?.into()))
+            .await?;
+        Ok(())
+    }
+
+    /// Next reply; a daemon `Error` becomes a Rust error.
+    async fn recv(&mut self) -> anyhow::Result<ServerMsg> {
+        loop {
+            match self.0.next().await {
+                Some(Ok(Message::Text(text))) => {
+                    return match serde_json::from_str(&text)? {
+                        ServerMsg::Error { message } => bail!(message),
+                        msg => Ok(msg),
+                    };
+                }
+                Some(Ok(_)) => continue,
+                Some(Err(e)) => return Err(e.into()),
+                None => bail!("the daemon closed the connection"),
+            }
+        }
+    }
+}
+
+fn print(seq: u64, event: &Event) {
+    println!(
+        "{seq}\t{}",
+        serde_json::to_string(event).expect("serialize")
+    );
+}
+
+pub async fn new(
+    port: u16,
+    harness: Harness,
+    session: Option<String>,
+    model: Option<String>,
+    cwd: PathBuf,
+) -> anyhow::Result<()> {
+    // The daemon runs elsewhere, so a relative path must be resolved here.
+    let cwd = cwd
+        .canonicalize()
+        .with_context(|| format!("no such directory {}", cwd.display()))?;
+    let mut conn = Conn::open(port).await?;
+    conn.send(ClientMsg::Create {
+        harness,
+        session,
+        model,
+        cwd,
+    })
+    .await?;
+    match conn.recv().await? {
+        ServerMsg::Created { chat } => println!("{}", chat.id),
+        other => bail!("unexpected reply: {other:?}"),
+    }
+    Ok(())
+}
+
+pub async fn ls(port: u16) -> anyhow::Result<()> {
+    let mut conn = Conn::open(port).await?;
+    conn.send(ClientMsg::List).await?;
+    match conn.recv().await? {
+        ServerMsg::Chats { chats } => {
+            for c in chats {
+                println!("{}", serde_json::to_string(&c)?);
+            }
+        }
+        other => bail!("unexpected reply: {other:?}"),
+    }
+    Ok(())
+}
+
+/// Queue a message and print its turn. Returns true if the turn failed.
+pub async fn send(port: u16, chat: String, text: String) -> anyhow::Result<bool> {
+    let mut conn = Conn::open(port).await?;
+    // Subscribe first (live only), so nothing of our turn can slip past.
+    conn.send(ClientMsg::Subscribe {
+        chat: chat.clone(),
+        after_seq: None,
+    })
+    .await?;
+    let id = random_hex(8);
+    conn.send(ClientMsg::Send {
+        chat,
+        id: id.clone(),
+        text,
+    })
+    .await?;
+
+    // Earlier queued turns may run first; ours starts at the User event carrying our id.
+    let (mut ours, mut failed) = (false, false);
+    loop {
+        let ServerMsg::Event { seq, event, .. } = conn.recv().await? else {
+            continue;
+        };
+        ours |= matches!(&event, Event::User { id: i, .. } if *i == id);
+        if ours {
+            print(seq, &event);
+            failed |= matches!(event, Event::Error { .. });
+        }
+        match event {
+            Event::TurnCompleted { .. } if ours => return Ok(failed),
+            Event::Stopped { .. } => return Ok(true),
+            _ => {}
+        }
+    }
+}
+
+/// Print a chat's events after `after`, then follow live until the chat stops.
+pub async fn watch(port: u16, chat: String, after: u64) -> anyhow::Result<()> {
+    let mut conn = Conn::open(port).await?;
+    conn.send(ClientMsg::Subscribe {
+        chat,
+        after_seq: Some(after),
+    })
+    .await?;
+    loop {
+        if let ServerMsg::Event { seq, event, .. } = conn.recv().await? {
+            print(seq, &event);
+            if let Event::Stopped { .. } = event {
+                return Ok(());
+            }
+        }
+    }
+}
