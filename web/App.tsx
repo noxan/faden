@@ -518,9 +518,12 @@ function Compose() {
     return (
       <div className="banner">
         {info.running ? `Runs in a terminal on ${m.name}; read-only here.` : `Its terminal on ${m.name} has closed.`}
-        <button disabled={!m.up} onClick={() => send(m, { type: "reveal", chat: id })}>
-          {info.running ? "Show terminal" : "Open in terminal"}
-        </button>
+        {/* Reveal acts on the daemon's screen; only the first machine is this one. */}
+        {m === machines[0] && (
+          <button disabled={!m.up} onClick={() => send(m, { type: "reveal", chat: id })}>
+            {info.running ? "Show terminal" : "Open in terminal"}
+          </button>
+        )}
         {!info.running && (
           <button className="secondary" disabled={!m.up} onClick={() => restore(m, id, "take_over")}>
             Continue here
