@@ -167,7 +167,7 @@ function NewChat() {
         <option>claude</option>
         <option>codex</option>
       </select>
-      <input placeholder="name, e.g. fix-login" required value={name} onChange={(e) => setName(e.target.value)} />
+      <input placeholder="name (optional)" value={name} onChange={(e) => setName(e.target.value)} />
       <input placeholder="/absolute/folder" required value={cwd} onChange={(e) => setCwd(e.target.value)} />
       <button>New chat</button>
     </form>
