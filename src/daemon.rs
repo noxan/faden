@@ -49,13 +49,55 @@ struct Chat {
     log: Vec<Event>,
     /// Live fan-out to subscribers, as `(seq, event)`.
     live: broadcast::Sender<(u64, Event)>,
-    /// Messages waiting for their turn; the runner takes them one at a time.
-    inbox: mpsc::Sender<Turn>,
+    /// Pinged when the runner may have a turn to take, or should stop.
+    wake: Arc<tokio::sync::Notify>,
+    gate: Gate,
     queue: Queue,
     /// Approvals waiting for a human, by approval id.
     approvals: HashMap<String, oneshot::Sender<bool>>,
     /// The harness's MCP credential: this chat's tools only, never the human token.
     token: String,
+}
+
+/// What the runner may take from the queue.
+#[derive(Default)]
+struct Gate {
+    /// No more turns: the chat was archived or removed.
+    closed: bool,
+    /// Handed to the runner, its `User` event not logged yet: no longer editable.
+    taken: Option<String>,
+    /// Being edited, by how many holders; the queue waits behind it.
+    held: HashMap<String, usize>,
+}
+
+/// A chat's queue as its runner sees it: `recv` waits for the next turn, `None` means stop.
+pub struct Inbox {
+    d: Daemon,
+    chat: String,
+    wake: Arc<tokio::sync::Notify>,
+}
+
+impl Inbox {
+    pub async fn recv(&mut self) -> Option<Turn> {
+        loop {
+            {
+                let mut chats = self.d.chats.lock().unwrap();
+                let c = chats.get_mut(&self.chat)?;
+                if c.gate.closed {
+                    return None;
+                }
+                // In order: a held message keeps later ones waiting too.
+                if let Some(t) = c.queue.turns.first()
+                    && !c.gate.held.contains_key(&t.id)
+                {
+                    c.gate.taken = Some(t.id.clone());
+                    return Some(t.clone());
+                }
+            }
+            // `notify_one` keeps a permit if nobody waits yet, so no wake-up is lost.
+            self.wake.notified().await;
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -262,12 +304,31 @@ async fn connection(mut socket: WebSocket, d: Daemon) {
     // ponytail: unbounded; a stalled client buffers in memory. Bound it if that shows up.
     let (out, mut out_rx) = mpsc::unbounded_channel::<ServerMsg>();
     let mut changed = d.changed.subscribe();
+    let mut holds = vec![];
     loop {
         tokio::select! {
             msg = socket.recv() => match msg {
                 Some(Ok(Message::Text(text))) => {
                     let reply = match serde_json::from_str::<ClientMsg>(&text) {
-                        Ok(msg) => handle(&d, msg, &out),
+                        Ok(msg) => {
+                            let key = match &msg {
+                                ClientMsg::Hold { chat, id }
+                                | ClientMsg::Edit { chat, id, .. }
+                                | ClientMsg::Unqueue { chat, id } => Some((chat.clone(), id.clone())),
+                                _ => None,
+                            };
+                            let is_hold = matches!(msg, ClientMsg::Hold { .. });
+                            let reply = handle(&d, msg, &out);
+                            // What this connection still holds, to let go of when it ends.
+                            if let Some(k) = key {
+                                if is_hold && reply.is_none() {
+                                    holds.push(k);
+                                } else if let Some(i) = holds.iter().position(|h| *h == k) {
+                                    holds.remove(i);
+                                }
+                            }
+                            reply
+                        }
                         Err(e) => Some(error(format!("bad message: {e}"))),
                     };
                     if let Some(reply) = reply {
@@ -275,7 +336,7 @@ async fn connection(mut socket: WebSocket, d: Daemon) {
                     }
                 }
                 Some(Ok(_)) => {} // ping, pong, binary
-                _ => return,      // closed or broken
+                _ => break,       // closed or broken
             },
             res = changed.recv() => {
                 // Lagged still means "something changed"; Closed can't happen while we run.
@@ -286,10 +347,14 @@ async fn connection(mut socket: WebSocket, d: Daemon) {
             Some(msg) = out_rx.recv() => {
                 let text = serde_json::to_string(&msg).expect("serialize");
                 if socket.send(Message::Text(text.into())).await.is_err() {
-                    return;
+                    break;
                 }
             }
         }
+    }
+    // An editor that went away must not leave its messages stuck.
+    for (chat, id) in holds {
+        let _ = edit(&d, &chat, &id, None);
     }
 }
 
@@ -382,6 +447,10 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
             .map(error),
         ClientMsg::Archive { chat } => Some(archive(d, &chat).map_or_else(error, |_| list(d))),
         ClientMsg::Unarchive { chat } => unarchive(d, &chat).err().map(error),
+        // Recorded per connection in `connection`, which releases them when it ends.
+        ClientMsg::Hold { chat, id } => hold(d, &chat, &id).err().map(error),
+        ClientMsg::Edit { chat, id, text } => edit(d, &chat, &id, text).err().map(error),
+        ClientMsg::Unqueue { chat, id } => unqueue(d, &chat, &id).err().map(error),
     }
 }
 
@@ -560,18 +629,14 @@ fn start(d: &Daemon, info: ChatInfo, check: bool) -> Result<ChatInfo, String> {
             save_queue(&queue_path(d.port, &id), &queue);
         }
     }
-    let (inbox, inbox_rx) = mpsc::channel(queue.turns.len().max(QUEUE));
-    for turn in &queue.turns {
-        inbox
-            .try_send(turn.clone())
-            .expect("channel fits the queue");
-    }
+    let wake = Arc::new(tokio::sync::Notify::new());
     let (live, _) = broadcast::channel(256);
     let chat = Chat {
         info: info.clone(),
         log,
         live,
-        inbox,
+        wake: wake.clone(),
+        gate: Gate::default(),
         queue,
         approvals: HashMap::new(),
         token: random_hex(16), // new per start: the old harness died with the old daemon
@@ -592,8 +657,13 @@ fn start(d: &Daemon, info: ChatInfo, check: bool) -> Result<ChatInfo, String> {
         let _ = d.changed.send(());
     }
     if info.archived {
-        return Ok(info); // listed and readable, but no harness: inbox_rx drops here
+        return Ok(info); // listed and readable, but no harness
     }
+    let inbox_rx = Inbox {
+        d: d.clone(),
+        chat: id.clone(),
+        wake,
+    };
 
     let mcp = format!("http://127.0.0.1:{}/mcp/{id}?token={token}", d.port);
     let mcp_file = state_dir(d.port).join(format!("mcp/{id}.json"));
@@ -695,18 +765,77 @@ fn enqueue(d: &Daemon, chat: &str, mut turn: Turn) -> Result<(), String> {
         attention: turn.attention,
     };
     turn.notes = c.queue.notes.clone();
-    match c.inbox.try_send(turn.clone()) {
-        Ok(()) => {
-            c.queue.notes.clear();
-            c.queue.turns.push(turn);
-            save_queue(&queue_path(d.port, chat), &c.queue);
-            // Under the chat lock, so it is logged before the runner can log the turn's User event.
-            push(d.port, c, queued);
-            Ok(())
-        }
-        Err(mpsc::error::TrySendError::Full(_)) => Err(format!("queue full ({QUEUE} messages)")),
-        Err(mpsc::error::TrySendError::Closed(_)) => Err(format!("chat {chat} is not running")),
+    if !c.info.running || c.gate.closed {
+        return Err(format!("chat {chat} is not running"));
     }
+    if c.queue.turns.len() >= QUEUE {
+        return Err(format!("queue full ({QUEUE} messages)"));
+    }
+    c.queue.notes.clear();
+    c.queue.turns.push(turn);
+    save_queue(&queue_path(d.port, chat), &c.queue);
+    // Under the chat lock, so it is logged before the runner can log the turn's User event.
+    push(d.port, c, queued);
+    c.wake.notify_one();
+    Ok(())
+}
+
+/// A queued message the runner hasn't taken yet, for editing.
+fn waiting<'a>(c: &'a mut Chat, chat: &str, id: &str) -> Result<&'a mut Turn, String> {
+    if c.gate.taken.as_deref() == Some(id) {
+        return Err("that message has started".into());
+    }
+    c.queue
+        .turns
+        .iter_mut()
+        .find(|t| t.id == id)
+        .ok_or(format!("no queued message {id} in chat {chat}"))
+}
+
+fn hold(d: &Daemon, chat: &str, id: &str) -> Result<(), String> {
+    let mut chats = d.chats.lock().unwrap();
+    let c = chats.get_mut(chat).ok_or(format!("no chat {chat}"))?;
+    waiting(c, chat, id)?;
+    *c.gate.held.entry(id.into()).or_default() += 1;
+    Ok(())
+}
+
+fn edit(d: &Daemon, chat: &str, id: &str, text: Option<String>) -> Result<(), String> {
+    let mut chats = d.chats.lock().unwrap();
+    let c = chats.get_mut(chat).ok_or(format!("no chat {chat}"))?;
+    if let Some(text) = text {
+        let turn = waiting(c, chat, id)?;
+        turn.text = text.clone();
+        let queued = Event::Queued {
+            id: id.into(),
+            text,
+            from: turn.from.clone(),
+            attention: turn.attention,
+        };
+        save_queue(&queue_path(d.port, chat), &c.queue);
+        push(d.port, c, queued);
+    }
+    // One holder lets go; others still editing keep it waiting.
+    if let Some(n) = c.gate.held.get_mut(id) {
+        *n -= 1;
+        if *n == 0 {
+            c.gate.held.remove(id);
+        }
+    }
+    c.wake.notify_one();
+    Ok(())
+}
+
+fn unqueue(d: &Daemon, chat: &str, id: &str) -> Result<(), String> {
+    let mut chats = d.chats.lock().unwrap();
+    let c = chats.get_mut(chat).ok_or(format!("no chat {chat}"))?;
+    waiting(c, chat, id)?;
+    c.queue.turns.retain(|t| t.id != id);
+    c.gate.held.remove(id);
+    save_queue(&queue_path(d.port, chat), &c.queue);
+    push(d.port, c, Event::Unqueued { id: id.into() });
+    c.wake.notify_one();
+    Ok(())
 }
 
 /// The `spawn` tool: a sub-agent of `parent` in a fresh worktree of `repo`, by default the
@@ -987,6 +1116,9 @@ fn record(d: &Daemon, chat: &str, event: Event) {
             c.info.busy = matches!(event, Event::User { .. });
             // The turn started: the message now lives in the log, not the queue.
             // ponytail: a crash between the two writes sends it twice, rather than never.
+            if matches!(event, Event::User { .. }) {
+                c.gate.taken = None;
+            }
             if let Event::User { id, .. } = &event
                 && let Some(i) = c.queue.turns.iter().position(|t| t.id == *id)
             {
@@ -1058,7 +1190,7 @@ fn state_dir(port: u16) -> PathBuf {
     home.join(format!(".faden/{port}"))
 }
 
-/// Retire an idle chat: it stays listed with its log. Swapping in a dead inbox ends the runner,
+/// Retire an idle chat: it stays listed with its log. Closing the gate ends the runner,
 /// which kills the harness. A sub-agent's worktree goes if it is clean, and its branch if
 /// merged; otherwise both stay for a human to look at.
 fn archive(d: &Daemon, chat: &str) -> Result<(), String> {
@@ -1069,7 +1201,8 @@ fn archive(d: &Daemon, chat: &str) -> Result<(), String> {
             return Err(format!("chat {chat} is working; wait until it is idle"));
         }
         c.info.archived = true;
-        c.inbox = mpsc::channel(1).0;
+        c.gate.closed = true;
+        c.wake.notify_one();
         let cwd = c.info.cwd.clone();
         save(d.port, &chats);
         cwd
@@ -1441,7 +1574,8 @@ mod tests {
                 info: i,
                 log: vec![],
                 live: broadcast::channel(1).0,
-                inbox: mpsc::channel(1).0,
+                wake: Default::default(),
+                gate: Gate::default(),
                 queue: Queue::default(),
                 approvals: HashMap::new(),
                 token: String::new(),
@@ -1454,6 +1588,62 @@ mod tests {
         assert_eq!(ship_name(&chats), SHIP_NAMES[0]);
         chats.insert("x".into(), chat(SHIP_NAMES[0])); // all taken: any name will do
         assert!(SHIP_NAMES.contains(&ship_name(&chats).as_str()));
+    }
+
+    #[tokio::test]
+    async fn held_messages_wait_and_edits_apply() {
+        let d = Daemon {
+            chats: Default::default(),
+            token: Default::default(),
+            settings: Default::default(),
+            port: 0,
+            changed: broadcast::channel(1).0,
+        };
+        let wake: Arc<tokio::sync::Notify> = Default::default();
+        let chat = Chat {
+            info: info("q", None, true),
+            log: vec![],
+            live: broadcast::channel(8).0,
+            wake: wake.clone(),
+            gate: Gate::default(),
+            queue: Queue::default(),
+            approvals: HashMap::new(),
+            token: String::new(),
+        };
+        d.chats.lock().unwrap().insert("q".into(), chat);
+        let mut inbox = Inbox {
+            d: d.clone(),
+            chat: "q".into(),
+            wake,
+        };
+        let soon = Duration::from_millis(50);
+        let turn = |id: &str, text: &str| Turn {
+            id: id.into(),
+            text: text.into(),
+            from: None,
+            attention: false,
+            notes: vec![],
+        };
+        enqueue(&d, "q", turn("m1", "one")).unwrap();
+        enqueue(&d, "q", turn("m2", "two")).unwrap();
+        hold(&d, "q", "m1").unwrap();
+        assert!(tokio::time::timeout(soon, inbox.recv()).await.is_err()); // m1 held, m2 waits behind it
+        edit(&d, "q", "m1", Some("uno".into())).unwrap();
+        assert_eq!(inbox.recv().await.unwrap().text, "uno");
+        assert!(hold(&d, "q", "m1").is_err()); // handed to the runner: too late
+        record(
+            &d,
+            "q",
+            Event::User {
+                id: "m1".into(),
+                text: "uno".into(),
+                from: None,
+                attention: false,
+            },
+        );
+        unqueue(&d, "q", "m2").unwrap();
+        assert!(tokio::time::timeout(soon, inbox.recv()).await.is_err()); // nothing left
+        d.chats.lock().unwrap().remove("q");
     }
 
     #[tokio::test]
@@ -1470,7 +1660,8 @@ mod tests {
             info: info("a", None, true),
             log: vec![],
             live,
-            inbox: mpsc::channel(1).0,
+            wake: Default::default(),
+            gate: Gate::default(),
             queue: Queue::default(),
             approvals: HashMap::new(),
             token: String::new(),

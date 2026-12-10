@@ -7,6 +7,7 @@ use serde_json::Value;
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
     /// A message accepted into the chat's queue; its `User` event follows when its turn starts.
+    /// Logged again with the new text when the message is edited while it waits.
     Queued {
         id: String,
         text: String,
@@ -16,6 +17,10 @@ pub enum Event {
         /// That sub-agent needs a human to decide or act.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         attention: bool,
+    },
+    /// A queued message deleted before its turn started.
+    Unqueued {
+        id: String,
     },
     /// A message that starts a turn, logged when it does. A human's `id` comes from the client.
     User {

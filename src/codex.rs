@@ -6,15 +6,14 @@
 //! - server requests: `{id, method, params}`, e.g. asking us to approve a command.
 
 use crate::claude::{check_session_id, tool_output};
+use crate::daemon::Inbox;
 use crate::event::Event;
-use crate::proto::Turn;
 use anyhow::{Context, anyhow, bail};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{ChildStdin, ChildStdout, Command};
-use tokio::sync::mpsc;
 
 /// Item types shown as tool steps. Messages, reasoning and hooks are handled or skipped elsewhere.
 const TOOL_ITEMS: [&str; 5] = [
@@ -359,7 +358,7 @@ pub async fn run<F: Future<Output = bool>>(
     model: Option<String>,
     cwd: PathBuf,
     mcp_url: String,
-    mut inbox: mpsc::Receiver<Turn>,
+    mut inbox: Inbox,
     mut emit: impl FnMut(Event),
     ask: impl Fn(String, Value) -> F,
 ) -> anyhow::Result<()> {

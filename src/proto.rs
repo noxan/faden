@@ -128,6 +128,23 @@ pub enum ClientMsg {
     Archive {
         chat: String,
     },
+    /// Keep a queued message from starting while a human edits it; `Edit` lets it go.
+    /// Holds end with the connection, so a closed tab never blocks a chat.
+    Hold {
+        chat: String,
+        id: String,
+    },
+    /// Change a queued message's text (`None` keeps it) and release its hold.
+    Edit {
+        chat: String,
+        id: String,
+        text: Option<String>,
+    },
+    /// Delete a queued message before its turn starts.
+    Unqueue {
+        chat: String,
+        id: String,
+    },
     /// Start an archived chat's harness again, resuming its session.
     Unarchive {
         chat: String,

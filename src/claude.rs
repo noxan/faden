@@ -1,7 +1,7 @@
 //! Claude Code adapter: one line of `claude -p --output-format stream-json --verbose` in, events out.
 
+use crate::daemon::Inbox;
 use crate::event::Event;
-use crate::proto::Turn;
 use anyhow::{Context, bail};
 use serde_json::Value;
 use std::io::Write as _;
@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
-use tokio::sync::mpsc;
 
 /// Pure mapping of one stdout line. Unknown lines (hooks, rate limits, state changes) yield nothing.
 pub fn parse_line(line: &str) -> Vec<Event> {
@@ -137,7 +136,7 @@ pub async fn run(
     cwd: PathBuf,
     mcp_url: String,
     mcp_file: &Path,
-    mut inbox: mpsc::Receiver<Turn>,
+    mut inbox: Inbox,
     mut emit: impl FnMut(Event),
 ) -> anyhow::Result<()> {
     let mut cmd = Command::new("claude");
