@@ -1,0 +1,82 @@
+<!doctype html>
+<!-- Minimal Faden client. Run `bun web/index.html`, open http://localhost:3000/#token=<~/.faden/token>. -->
+<meta charset="utf-8" />
+<title>Faden</title>
+<style>
+  body { font: 14px system-ui; margin: 0; display: flex; height: 100vh; }
+  nav { width: 220px; border-right: 1px solid #ddd; overflow: auto; }
+  nav div { padding: 8px; cursor: pointer; } nav .on { background: #eee; }
+  main { flex: 1; display: flex; flex-direction: column; }
+  #log { flex: 1; overflow: auto; padding: 12px; white-space: pre-wrap; }
+  .user { font-weight: 600; margin-top: 12px; } .tool { color: #666; font-family: monospace; }
+  .error { color: #c00; } .end { border-bottom: 1px solid #eee; margin: 8px 0; }
+  form { display: flex; } input { flex: 1; padding: 10px; font: inherit; }
+</style>
+<nav id="chats"></nav>
+<main><div id="log"></div><form><input placeholder="Message" autofocus /></form></main>
+<script type="module">
+  const token = new URLSearchParams(location.hash.slice(1)).get("token");
+  const ws = new WebSocket(`ws://127.0.0.1:7777/?token=${token}`);
+  const send = (msg) => ws.send(JSON.stringify(msg));
+  const events = {}; // chat id → [event], in seq order
+  let current = null;
+
+  ws.onopen = () => send({ type: "list" });
+  ws.onclose = () => line("error", "disconnected from the daemon: reload to reconnect");
+  ws.onmessage = ({ data }) => {
+    const msg = JSON.parse(data);
+    if (msg.type === "chats") showChats(msg.chats);
+    if (msg.type === "error") line("error", msg.message);
+    if (msg.type === "event" && msg.seq > (events[msg.chat]?.length ?? 0)) {
+      events[msg.chat].push(msg.event);
+      if (msg.chat === current) render(msg.event);
+    }
+  };
+
+  function showChats(chats) {
+    const nav = document.getElementById("chats");
+    for (const c of chats) {
+      const el = nav.appendChild(document.createElement("div"));
+      el.textContent = `${c.harness} · ${c.cwd.split("/").pop()} · ${c.id}${c.running ? "" : " (stopped)"}`;
+      el.onclick = () => {
+        nav.querySelectorAll(".on").forEach((e) => e.classList.remove("on"));
+        el.classList.add("on");
+        open(c.id);
+      };
+    }
+  }
+
+  function open(chat) {
+    current = chat;
+    document.getElementById("log").replaceChildren();
+    if (events[chat]) return events[chat].forEach(render);
+    events[chat] = [];
+    send({ type: "subscribe", chat, after_seq: 0 }); // whole history, then live
+  }
+
+  function render(e) {
+    if (e.type === "user") line("user", e.text);
+    if (e.type === "text") line("", e.text);
+    if (e.type === "tool_started") line("tool", `▸ ${e.name} ${JSON.stringify(e.input).slice(0, 200)}`);
+    if (e.type === "tool_finished") line(e.is_error ? "tool error" : "tool", e.output.slice(0, 500));
+    if (e.type === "error") line("error", e.message);
+    if (e.type === "turn_completed") line("end", "");
+    if (e.type === "stopped") line("error", `stopped${e.error ? ": " + e.error : ""}`);
+  }
+
+  function line(cls, text) {
+    const log = document.getElementById("log");
+    const el = log.appendChild(document.createElement("div"));
+    el.className = cls;
+    el.textContent = text; // never innerHTML: agent output is untrusted
+    log.scrollTop = log.scrollHeight;
+  }
+
+  document.querySelector("form").onsubmit = (ev) => {
+    ev.preventDefault();
+    const input = ev.target.querySelector("input");
+    if (!current || !input.value) return;
+    send({ type: "send", chat: current, id: crypto.randomUUID(), text: input.value });
+    input.value = "";
+  };
+</script>
