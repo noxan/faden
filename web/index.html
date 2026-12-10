@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- Minimal Faden client. Run `bun web/index.html`, open http://localhost:3000/#token=<~/.faden/token>. -->
+<!-- Minimal Faden client. Run `bun web/index.html`, open http://localhost:3000/#token=<~/.faden/token>[&port=<daemon port>]. -->
 <meta charset="utf-8" />
 <title>Faden</title>
 <style>
@@ -15,8 +15,8 @@
 <nav id="chats"></nav>
 <main><div id="log"></div><form><input placeholder="Message" autofocus /></form></main>
 <script type="module">
-  const token = new URLSearchParams(location.hash.slice(1)).get("token");
-  const ws = new WebSocket(`ws://127.0.0.1:7777/?token=${token}`);
+  const params = new URLSearchParams(location.hash.slice(1)); // #token=…&port=…
+  const ws = new WebSocket(`ws://127.0.0.1:${params.get("port") ?? 7777}/?token=${params.get("token")}`);
   const send = (msg) => ws.send(JSON.stringify(msg));
   const events = {}; // chat id → [event], in seq order
   let current = null;
