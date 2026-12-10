@@ -46,6 +46,37 @@ export function send(m: Machine, msg: object) {
   m.ws.send(JSON.stringify(msg));
 }
 
+// Messages sent while their machine is offline; they go out when it reconnects.
+// Kept in localStorage so a reload doesn't lose them.
+export const outbox: { machine: string; msg: any }[] = JSON.parse(localStorage.getItem("faden.outbox") ?? "[]");
+function saveOutbox() {
+  try {
+    localStorage.setItem("faden.outbox", JSON.stringify(outbox));
+  } catch {} // over quota (big files): they still wait in memory
+  bump();
+}
+
+export function post(m: Machine, msg: any) {
+  if (m.ws?.readyState === WebSocket.OPEN) return send(m, msg);
+  outbox.push({ machine: m.name, msg });
+  saveOutbox();
+}
+
+function flush(m: Machine) {
+  const mine = outbox.filter((o) => o.machine === m.name);
+  if (!mine.length) return;
+  mine.forEach((o) => send(m, o.msg));
+  outbox.splice(0, outbox.length, ...outbox.filter((o) => o.machine !== m.name));
+  saveOutbox();
+}
+
+// Start an archived chat again; its entry is new on the daemon, so subscribe afresh.
+export function restore(m: Machine, id: string) {
+  send(m, { type: "unarchive", chat: id });
+  delete m.chats[id];
+  open(m, id);
+}
+
 export function open(m: Machine, id: string) {
   s.current = { m, id };
   s.notes = [];
@@ -68,6 +99,7 @@ function connect(m: Machine) {
     m.up = true;
     m.chats = {}; // a new daemon numbers events anew
     send(m, { type: "list" });
+    flush(m);
     const [name, id] = (params.get("chat") ?? "").split("/");
     if (s.current?.m === m) open(m, s.current.id);
     else if (!s.current && name === m.name && id) open(m, id);

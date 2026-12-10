@@ -2,68 +2,84 @@ import { FormEvent, Fragment, memo, useEffect, useLayoutEffect, useRef, useState
 import { marked } from "marked";
 import DOMPurify from "dompurify";
 import { group } from "./group";
-import { type Ev, PAGE, getVersion, isOpen, machines, open, s, send, subscribe } from "./store";
+import { type Ev, PAGE, getVersion, isOpen, machines, open, outbox, post, restore, s, send, subscribe } from "./store";
 
 // Only components here, so Fast Refresh swaps edits in place and keeps their state.
 
 // Sidebar: each machine, then its chats as a tree (each chat under the chat that spawned it).
-// Archived chats stay in place, greyed; a tree that is archived all through collapses below.
+// Archived chats stay in place, greyed. A tree archived all through moves to a second view,
+// opened from the bottom: read it there, or restore a chat and go back.
+function tree(list: any[]) {
+  const ids = new Set(list.map((c) => c.id));
+  const kids = (p: any) => list.filter((k) => k.parent === p.id);
+  const done = (c: any): boolean => c.archived && kids(c).every(done);
+  return { kids, done, roots: list.filter((c) => !c.parent || !ids.has(c.parent)) };
+}
+
 function Nav() {
+  const [archive, setArchive] = useState(false);
+  const archived = machines.reduce((n, m) => {
+    const t = tree(m.list);
+    return n + t.roots.filter(t.done).length;
+  }, 0);
   return (
-    <div id="chats">
-      {machines.map((m) => {
-        const ids = new Set(m.list.map((c) => c.id));
-        const kids = (p: any) => m.list.filter((k) => k.parent === p.id);
-        const done = (c: any): boolean => c.archived && kids(c).every(done);
-        const row = (c: any, depth: number): React.ReactNode => (
-          <Fragment key={c.id}>
-            <div
-              className={`chat${isOpen(m, c.id) ? " on" : ""}${c.archived ? " archived" : ""}`}
-              // One 18px step per level: a child's └ sits under its parent's ring, its ring under the name.
-              style={{ paddingLeft: `${16 + Math.max(0, depth - 1) * 18}px` }}
-              title={c.cwd}
-              onClick={() => open(m, c.id)}
-            >
-              {depth > 0 && <span className="branch">└</span>}
-              <Dot state={c.archived || !c.running ? "stopped" : c.busy ? "working" : "idle"} />
-              <span className="label" title={`${c.name}\n${c.cwd}`}>
-                {`${c.name || c.cwd.split("/").pop()} · ${c.harness} · ${c.id}${c.archived ? " (archived)" : c.running ? "" : " (stopped)"}`}
-              </span>
-              {!c.busy && !c.archived && (
-                <button
-                  className="rm"
-                  disabled={!m.up}
-                  aria-label={`archive ${c.name || c.id}`}
-                  title="Archive"
-                  onClick={(ev) => {
-                    ev.stopPropagation();
-                    const q = `Archive "${c.name || c.id}"? It takes no more messages; a clean sub-agent worktree and its merged branch are removed.`;
-                    if (confirm(q)) send(m, { type: "archive", chat: c.id });
-                  }}
-                >
-                  ×
-                </button>
-              )}
-            </div>
-            {kids(c).map((k) => row(k, depth + 1))}
-          </Fragment>
-        );
-        const roots = m.list.filter((c) => !c.parent || !ids.has(c.parent));
-        const archived = roots.filter(done);
-        return (
-          <Fragment key={m.name}>
-            <div className="machine">{m.up ? m.name : `${m.name} (offline)`}</div>
-            {roots.filter((c) => !done(c)).map((c) => row(c, 0))}
-            {archived.length > 0 && (
-              <details>
-                <summary>{`Archived (${archived.length})`}</summary>
-                {archived.map((c) => row(c, 0))}
-              </details>
-            )}
-          </Fragment>
-        );
-      })}
-    </div>
+    <>
+      <div id="chats">
+        {archive && (
+          <button className="view" onClick={() => setArchive(false)}>
+            ← Archived
+          </button>
+        )}
+        {machines.map((m) => {
+          const { kids, done, roots } = tree(m.list);
+          const row = (c: any, depth: number): React.ReactNode => (
+            <Fragment key={c.id}>
+              <div
+                className={`chat${isOpen(m, c.id) ? " on" : ""}${c.archived ? " archived" : ""}`}
+                // One 18px step per level: a child's └ sits under its parent's ring, its ring under the name.
+                style={{ paddingLeft: `${16 + Math.max(0, depth - 1) * 18}px` }}
+                title={c.cwd}
+                onClick={() => open(m, c.id)}
+              >
+                {depth > 0 && <span className="branch">└</span>}
+                <Dot state={c.archived || !c.running ? "stopped" : c.busy ? "working" : "idle"} />
+                <span className="label" title={`${c.name}\n${c.cwd}`}>
+                  {`${c.name || c.cwd.split("/").pop()} · ${c.harness} · ${c.id}${c.archived ? " (archived)" : c.running ? "" : " (stopped)"}`}
+                </span>
+                {!c.busy && (
+                  <button
+                    className="rm"
+                    disabled={!m.up}
+                    aria-label={`${c.archived ? "restore" : "archive"} ${c.name || c.id}`}
+                    title={c.archived ? "Restore" : "Archive"}
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      if (c.archived) return restore(m, c.id), setArchive(false);
+                      const q = `Archive "${c.name || c.id}"? It takes no more messages; a clean sub-agent worktree and its merged branch are removed.`;
+                      if (confirm(q)) send(m, { type: "archive", chat: c.id });
+                    }}
+                  >
+                    {c.archived ? "↺" : "×"}
+                  </button>
+                )}
+              </div>
+              {kids(c).map((k) => row(k, depth + 1))}
+            </Fragment>
+          );
+          return (
+            <Fragment key={m.name}>
+              <div className="machine">{m.up ? m.name : `${m.name} (offline)`}</div>
+              {roots.filter((c) => done(c) === archive).map((c) => row(c, 0))}
+            </Fragment>
+          );
+        })}
+      </div>
+      {!archive && archived > 0 && (
+        <button className="view" onClick={() => setArchive(true)}>
+          {`Archived (${archived})`}
+        </button>
+      )}
+    </>
   );
 }
 
@@ -192,6 +208,9 @@ function Log() {
       {pending.map((e) =>
         e.from ? <Report key={e.id} e={e} pending /> : <div key={e.id} className="user pending" title="queued">{e.text}</div>,
       )}
+      {outbox
+        .filter((o) => s.current && o.machine === s.current.m.name && o.msg.chat === s.current.id)
+        .map((o) => <div key={o.msg.id} className="user pending" title="waits for the machine to come back">{o.msg.text}</div>)}
       {s.notes.map((n, i) => <div key={`n${i}`} className={n.cls}>{n.text}</div>)}
     </div>
   );
@@ -263,11 +282,11 @@ function Compose() {
   }, []);
   const submit = async (ev: FormEvent) => {
     ev.preventDefault();
-    if (!s.current?.m.up || (!text && !files.length)) return; // offline: keep the draft until the daemon is back
+    if (!s.current || (!text && !files.length)) return;
     if (files.reduce((n, f) => n + f.size, 0) > MAX_UPLOAD) return alert("Files over 10 MB in one message can't be sent.");
     const { m, id } = s.current;
     const data = await Promise.all(files.map(async (f) => ({ name: f.name, data: await base64(f) })));
-    send(m, { type: "send", chat: id, id: crypto.randomUUID(), text, files: data });
+    post(m, { type: "send", chat: id, id: crypto.randomUUID(), text, files: data }); // offline: waits in the outbox
     setText("");
     setFiles([]);
   };
@@ -299,12 +318,20 @@ function Compose() {
             e.target.value = ""; // picking the same file again still fires
           }}
         />
-        <input
-          placeholder={s.current && !s.current.m.up ? `${s.current.m.name} is offline` : "Message"}
+        <textarea
+          placeholder={s.current && !s.current.m.up ? `${s.current.m.name} is offline; messages wait` : "Message"}
           autoFocus
+          rows={Math.min(8, text.split("\n").length)}
           value={text}
           onChange={(e) => setText(e.target.value)}
           onPaste={(e) => add(e.clipboardData.files)}
+          // Enter sends, Shift+Enter breaks the line (and Enter that picks an IME candidate does nothing).
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              e.currentTarget.form!.requestSubmit();
+            }
+          }}
         />
       </form>
     </>
