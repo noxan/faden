@@ -7,21 +7,17 @@ import { type Ev, PAGE, editOutbox, getVersion, isOpen, machines, open, outbox, 
 // Only components here, so Fast Refresh swaps edits in place and keeps their state.
 
 // Sidebar: each machine, then its chats as a tree (each chat under the chat that spawned it).
-// Archived chats stay in place, greyed. A tree archived all through moves to a second view,
-// opened from the bottom: read it there, or restore a chat and go back.
+// Archived chats live only in a second view, opened from the bottom: read them there, or
+// restore one and go back. A chat whose parent is in the other view shows at the top level.
 function tree(list: any[]) {
   const ids = new Set(list.map((c) => c.id));
   const kids = (p: any) => list.filter((k) => k.parent === p.id);
-  const done = (c: any): boolean => c.archived && kids(c).every(done);
-  return { kids, done, roots: list.filter((c) => !c.parent || !ids.has(c.parent)) };
+  return { kids, roots: list.filter((c) => !c.parent || !ids.has(c.parent)) };
 }
 
 function Nav() {
   const [archive, setArchive] = useState(false);
-  const archived = machines.reduce((n, m) => {
-    const t = tree(m.list);
-    return n + t.roots.filter(t.done).length;
-  }, 0);
+  const archived = machines.reduce((n, m) => n + m.list.filter((c) => c.archived).length, 0);
   return (
     <>
       <div id="chats">
@@ -31,7 +27,7 @@ function Nav() {
           </button>
         )}
         {machines.map((m) => {
-          const { kids, done, roots } = tree(m.list);
+          const { kids, roots } = tree(m.list.filter((c) => !!c.archived === archive));
           const row = (c: any, depth: number): React.ReactNode => (
             <Fragment key={c.id}>
               <div
@@ -69,7 +65,7 @@ function Nav() {
           return (
             <Fragment key={m.name}>
               <div className="machine">{m.up ? m.name : `${m.name} (offline)`}</div>
-              {roots.filter((c) => done(c) === archive).map((c) => row(c, 0))}
+              {roots.map((c) => row(c, 0))}
             </Fragment>
           );
         })}

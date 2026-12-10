@@ -89,6 +89,7 @@ pub async fn new(
     permission_mode: String,
     cwd: PathBuf,
     parent: Option<String>,
+    watch: bool,
 ) -> anyhow::Result<()> {
     // The daemon runs elsewhere, so a relative path must be resolved here.
     let cwd = cwd
@@ -103,6 +104,7 @@ pub async fn new(
         permission_mode,
         cwd,
         parent,
+        watch,
     })
     .await?;
     match conn.recv().await? {
@@ -140,6 +142,44 @@ pub async fn ls(port: u16) -> anyhow::Result<()> {
             }
         }
         other => bail!("unexpected reply: {other:?}"),
+    }
+    Ok(())
+}
+
+/// Claude Code sessions running in a terminal here, one JSON line each (pid, sessionId, cwd,
+/// name, status), for `faden new claude --watch --session <sessionId> --cwd <cwd>`.
+pub fn local() -> anyhow::Result<()> {
+    let dir = std::env::home_dir()
+        .context("no home dir")?
+        .join(".claude/sessions");
+    for entry in
+        std::fs::read_dir(&dir).with_context(|| format!("cannot read {}", dir.display()))?
+    {
+        let path = entry?.path();
+        if path.extension().is_none_or(|e| e != "json") {
+            continue;
+        }
+        let Ok(v) = std::fs::read(&path).map(|b| serde_json::from_slice::<serde_json::Value>(&b))
+        else {
+            continue;
+        };
+        let Ok(v) = v else { continue };
+        // "cli" is a human's terminal; faden's own harnesses run as "sdk-cli".
+        if v["entrypoint"] != "cli" {
+            continue;
+        }
+        // A crashed process leaves its file behind.
+        let alive = std::process::Command::new("kill")
+            .args(["-0", &v["pid"].to_string()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if alive {
+            let keep = ["pid", "sessionId", "cwd", "name", "status"];
+            let row: serde_json::Map<_, _> =
+                keep.iter().map(|k| (k.to_string(), v[k].clone())).collect();
+            out(serde_json::Value::Object(row));
+        }
     }
     Ok(())
 }

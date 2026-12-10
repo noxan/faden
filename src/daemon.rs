@@ -368,6 +368,7 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
             permission_mode,
             cwd,
             parent,
+            watch,
         } => Some(
             match create(
                 d,
@@ -378,6 +379,7 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
                 permission_mode,
                 cwd,
                 parent,
+                watch,
             ) {
                 Ok(chat) => ServerMsg::Created { chat },
                 Err(message) => error(message),
@@ -512,7 +514,11 @@ fn create(
     permission_mode: String,
     cwd: PathBuf,
     parent: Option<String>,
+    watch: bool,
 ) -> Result<ChatInfo, String> {
+    if watch && (!matches!(harness, Harness::Claude) || session.is_none()) {
+        return Err("watch needs a claude session".into());
+    }
     // Clients may be browsers that can't resolve paths: insist on an existing absolute folder.
     if !cwd.is_absolute() || !cwd.is_dir() {
         return Err(format!(
@@ -538,6 +544,7 @@ fn create(
         busy: false,
         archived: false,
         auto_name,
+        watch,
     };
     start(d, info, true)
 }
@@ -553,10 +560,19 @@ fn start(d: &Daemon, info: ChatInfo, check: bool) -> Result<ChatInfo, String> {
         permission_mode,
         cwd,
         parent,
+        watch,
         ..
     } = info.clone();
     let events = events_path(d.port, &id);
-    let mut log = load_log(&events).unwrap_or_else(|| {
+    // A mirror rebuilds its log from the transcript on every start: that is its source of truth.
+    if info.watch {
+        let _ = std::fs::remove_file(&events);
+    }
+    let saved = match info.watch {
+        true => Some(vec![]),
+        false => load_log(&events),
+    };
+    let mut log = saved.unwrap_or_else(|| {
         // No log yet: a resumed chat starts with the session's past turns.
         let mut log = match &session {
             Some(s) => match harness {
@@ -680,6 +696,9 @@ fn start(d: &Daemon, info: ChatInfo, check: bool) -> Result<ChatInfo, String> {
         let emit = |ev| record(&d, &id, ev);
         // Spawning in a missing folder fails as "No such file", which reads like a missing harness.
         let res = match harness {
+            _ if watch => {
+                claude::mirror(session.as_deref().unwrap_or_default(), inbox_rx, emit).await
+            }
             _ if !cwd.is_dir() => Err(anyhow::anyhow!("folder {} is gone", cwd.display())),
             Harness::Claude => {
                 claude::run(
@@ -765,6 +784,11 @@ fn enqueue(d: &Daemon, chat: &str, mut turn: Turn) -> Result<(), String> {
         attention: turn.attention,
     };
     turn.notes = c.queue.notes.clone();
+    if c.info.watch {
+        return Err(format!(
+            "chat {chat} mirrors a session run elsewhere; it is read-only"
+        ));
+    }
     if !c.info.running || c.gate.closed {
         return Err(format!("chat {chat} is not running"));
     }
@@ -873,6 +897,7 @@ pub fn spawn_subagent(
         mode,
         path.clone(),
         Some(parent.into()),
+        false,
     )?;
     let started = Event::SubagentStarted {
         chat: chat.id.clone(),
@@ -1529,6 +1554,7 @@ mod tests {
             busy: false,
             archived: false,
             auto_name: false,
+            watch: false,
         }
     }
 

@@ -36,6 +36,9 @@ pub struct ChatInfo {
     /// The name is a placeholder, to be replaced by one inferred from the first message.
     #[serde(default)]
     pub auto_name: bool,
+    /// Mirrors a Claude session run elsewhere (e.g. a terminal): read-only, takes no messages.
+    #[serde(default)]
+    pub watch: bool,
 }
 
 /// One human message waiting for its turn.
@@ -99,6 +102,9 @@ pub enum ClientMsg {
         /// Start as a sub-agent of this chat (limits from settings apply).
         #[serde(default)]
         parent: Option<String>,
+        /// Mirror `session` read-only instead of running a harness (Claude only).
+        #[serde(default)]
+        watch: bool,
     },
     List,
     /// Stream a chat's events with `seq > after_seq`, then live. `None` = live only.

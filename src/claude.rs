@@ -78,6 +78,13 @@ pub fn parse_line(line: &str) -> Vec<Event> {
 
 /// The transcript of an existing session, as events: what a resumed chat starts with.
 pub fn history(session: &str) -> anyhow::Result<Vec<Event>> {
+    Ok(history_from(&std::fs::read_to_string(transcript(
+        session,
+    )?)?))
+}
+
+/// `~/.claude/projects/*/<session>.jsonl`.
+fn transcript(session: &str) -> anyhow::Result<PathBuf> {
     check_session_id(session)?;
     let projects = std::env::home_dir()
         .context("no home dir")?
@@ -86,11 +93,40 @@ pub fn history(session: &str) -> anyhow::Result<Vec<Event>> {
         .with_context(|| format!("cannot read {}", projects.display()))?
     {
         let path = dir?.path().join(format!("{session}.jsonl"));
-        if let Ok(contents) = std::fs::read_to_string(&path) {
-            return Ok(history_from(&contents));
+        if path.is_file() {
+            return Ok(path);
         }
     }
     bail!("no transcript for session {session}")
+}
+
+/// Follow a session another Claude process runs (e.g. in a terminal), read-only, by tailing its
+/// transcript, until `inbox` closes (the chat is archived).
+// shortcut: polls every second and never notices the other process exiting; watch the file and
+// ~/.claude/sessions if that matters.
+pub async fn mirror(
+    session: &str,
+    mut inbox: Inbox,
+    mut emit: impl FnMut(Event),
+) -> anyhow::Result<()> {
+    let path = transcript(session)?;
+    let mut done = 0; // bytes already emitted, always at a line end
+    loop {
+        let bytes =
+            std::fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?;
+        // Only whole lines: the other process may be mid-write.
+        let end = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+        if end > done {
+            history_from(&String::from_utf8_lossy(&bytes[done..end]))
+                .into_iter()
+                .for_each(&mut emit);
+            done = end;
+        }
+        tokio::select! {
+            turn = inbox.recv() => if turn.is_none() { return Ok(()) },
+            _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {}
+        }
+    }
 }
 
 /// Session ids end up in file names: reject anything that could leave the transcript dir.
@@ -112,6 +148,9 @@ fn history_from(transcript: &str) -> Vec<Event> {
             };
             if v["isSidechain"] == true || v["isMeta"] == true {
                 return vec![];
+            }
+            if v["type"] == "system" && v["subtype"] == "turn_duration" {
+                return vec![Event::TurnCompleted { usage: None }];
             }
             match (v["type"].as_str(), v["message"]["content"].as_str()) {
                 (Some("user"), Some(text)) => vec![Event::User {
@@ -320,6 +359,7 @@ mod tests {
 {"type":"user","message":{"content":[{"tool_use_id":"t1","type":"tool_result","content":"a.txt"}]}}
 {"type":"assistant","isSidechain":true,"message":{"content":[{"type":"text","text":"subagent"}]}}
 {"type":"assistant","message":{"content":[{"type":"text","text":"one file"}]}}
+{"type":"system","subtype":"turn_duration","durationMs":5}
 {"type":"assistant","message":{"con"#;
         assert_eq!(
             history_from(transcript),
@@ -343,6 +383,7 @@ mod tests {
                 Event::Text {
                     text: "one file".into()
                 },
+                Event::TurnCompleted { usage: None },
             ]
         );
     }

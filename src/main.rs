@@ -49,9 +49,14 @@ enum Cmd {
         /// Start as a sub-agent of this chat.
         #[arg(long)]
         parent: Option<String>,
+        /// Mirror --session read-only (it runs elsewhere, e.g. a terminal); see `faden local`.
+        #[arg(long, requires = "session")]
+        watch: bool,
     },
     /// List chats.
     Ls,
+    /// List Claude Code sessions running in a terminal on this machine.
+    Local,
     /// Archive an idle chat; also drops a clean sub-agent worktree and merged branch.
     Rm { chat: String },
     /// Send a message to a chat and print its turn.
@@ -79,6 +84,7 @@ async fn main() {
             permission_mode,
             cwd,
             parent,
+            watch,
         } => {
             client::new(
                 port,
@@ -89,10 +95,12 @@ async fn main() {
                 permission_mode,
                 cwd,
                 parent,
+                watch,
             )
             .await
         }
         Cmd::Ls => client::ls(port).await,
+        Cmd::Local => client::local(),
         Cmd::Rm { chat } => client::rm(port, chat).await,
         Cmd::Send { chat, message } => match client::send(port, chat, message).await {
             Ok(true) => std::process::exit(1), // the turn failed; its error was printed
