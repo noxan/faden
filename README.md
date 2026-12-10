@@ -13,3 +13,15 @@ Web: `bun install` once, then `bun dev`, then open `http://localhost:3000/#token
 Approvals: when a harness asks for permission, the web UI shows an Allow / Deny card (denied after 10
 minutes). Claude in `auto` mode rarely asks (its classifier decides itself); `manual` asks for
 anything not already allowed.
+
+Security: `~/.faden/token` is the human's key to everything (CLI, web UI, approvals); keep it out
+of shared links. Each harness gets its own token instead, good only for its chat's `spawn` and
+`notify_parent`, passed in a 0600 file rather than on the command line. A Codex chat (sandboxed)
+can only start Codex sub-agents. Claude chats are told not to read `~/.faden/token`, but that is
+a speed bump: **an unsandboxed agent running as your user can read the token and do anything you
+can, including answering its own approvals**, as can one that edits Faden's own code. Approvals
+guard against a mistaken agent, not a hostile one; for that, sandbox it or run it as another user.
+Also accepted: another local user who grabs the port while the daemon restarts sees the token.
+Upgrading needs nothing; the old token keeps working. On a multi-user Linux machine, older
+daemons showed the token to other users in `ps`: stop the daemon, delete `~/.faden/token`,
+start it, and reopen the web UI with the new token.
