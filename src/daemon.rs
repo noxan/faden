@@ -734,7 +734,14 @@ fn start(d: &Daemon, info: ChatInfo, check: bool) -> Result<ChatInfo, String> {
         };
         // ponytail: a dead harness stays dead; restart with resume comes with persistence.
         let error = res.err().map(|e| format!("{e:#}"));
-        if parent.is_some() {
+        // Archiving stops the harness on purpose; only an unexpected exit is news to the parent.
+        let archived = d
+            .chats
+            .lock()
+            .unwrap()
+            .get(&id)
+            .is_some_and(|c| c.info.archived);
+        if parent.is_some() && !archived {
             let why = error.as_deref().unwrap_or("exited");
             let _ = notify_parent(&d, &id, &format!("sub-agent stopped: {why}"), false, false);
         }
