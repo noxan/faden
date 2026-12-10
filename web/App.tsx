@@ -1,7 +1,7 @@
 import { FormEvent, Fragment, memo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { marked } from "marked";
 import DOMPurify from "dompurify";
-import { board, stateOf } from "./board";
+import { board, stateOf, type Todo, todoRows } from "./board";
 import { group } from "./group";
 import { type Ev, PAGE, editOutbox, getVersion, isOpen, machines, open, outbox, post, restore, s, send, subscribe } from "./store";
 
@@ -206,13 +206,22 @@ function showReport(from: string) {
   el.scrollIntoView({ block: "nearest" });
 }
 
-// The open chat's sub-agents, pinned above the log.
+// The open chat's todo list and sub-agents, pinned above the log.
 function Board() {
   const [shown, setShown] = useState(localStorage.getItem("faden.board") === "open");
   if (!s.current) return null;
   const { m, id } = s.current;
   const rows = board(m.chats[id]?.evs ?? [], m.list, id);
-  if (!rows.length) return null;
+  const todos: Todo[] = m.list.find((c) => c.id === id)?.todos ?? [];
+  if (!rows.length && !todos.length) return null;
+  const { items, others } = todoRows(todos, rows, m.list);
+  const open = todos.filter((t) => t.status !== "done").length;
+  const name = (id: string) => (
+    <>
+      <Dot state={rows.find((r) => r.id === id)!.state.replace("archived", "stopped")} />
+      <ChatLink id={id} />
+    </>
+  );
   return (
     <details
       id="board"
@@ -222,18 +231,40 @@ function Board() {
         setShown(e.currentTarget.open);
       }}
     >
-      <summary>{`Sub-agents (${rows.length})`}</summary>
-      <table>
+      <summary>
+        {[todos.length && `Todos (${open}/${todos.length})`, rows.length && `Sub-agents (${rows.length})`].filter(Boolean).join(" · ")}
+      </summary>
+      {items.length > 0 && (
+        <table className="todos">
+          <thead>
+            <tr><th>#</th><th>Todo</th><th>Agent</th><th>Status</th></tr>
+          </thead>
+          <tbody>
+            {items.map((t, i) => (
+              <tr key={i} className={t.status === "done" ? "done" : undefined}>
+                <td>{i + 1}</td>
+                <td title={t.note ? `${t.title}\n${t.note}` : t.title}>
+                  {t.title}
+                  {t.note && <span className="note">{` · ${t.note}`}</span>}
+                </td>
+                <td>{t.sub ? name(t.sub.id) : (t.agent ?? "—")}</td>
+                <td>
+                  {t.status}
+                  {t.sub?.attention && <button className="text" onClick={() => showReport(t.sub!.id)}><b> · needs you</b></button>}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {others.length > 0 && <table>
         <thead>
           <tr><th>Name</th><th>Task</th><th>State</th><th>Latest report</th></tr>
         </thead>
         <tbody>
-          {rows.map((r) => (
+          {others.map((r) => (
             <tr key={r.id} className={r.state === "archived" ? "archived" : undefined}>
-              <td>
-                <Dot state={r.state === "archived" ? "stopped" : r.state} />
-                <ChatLink id={r.id} />
-              </td>
+              <td>{name(r.id)}</td>
               <td title={r.task}>{r.task ?? "—"}</td>
               <td>{r.state}</td>
               <td title={r.report}>
@@ -243,7 +274,7 @@ function Board() {
             </tr>
           ))}
         </tbody>
-      </table>
+      </table>}
     </details>
   );
 }

@@ -35,7 +35,9 @@
   #board table { width: 100%; table-layout: fixed; border-collapse: collapse; }
   #board th, #board td { padding: 2px 12px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #board th { font-weight: normal; color: #999; } #board th:nth-child(1) { width: 20%; } #board th:nth-child(3) { width: 70px; }
-  #board tr.archived { color: #999; }
+  #board tr.archived, #board tr.done, #board .note { color: #999; }
+  #board .todos th:nth-child(1) { width: 24px; } #board .todos th:nth-child(2) { width: auto; }
+  #board .todos th:nth-child(3) { width: 20%; } #board .todos th:nth-child(4) { width: 150px; }
   button.text { border: 0; background: none; padding: 0; font: inherit; color: inherit; cursor: pointer; }
   .report { color: #666; margin: 4px 0; }
   .report summary { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }

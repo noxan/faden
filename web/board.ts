@@ -4,6 +4,18 @@ export const stateOf = (c: any) => (c.archived ? "archived" : !c.running ? "stop
 
 const firstLine = (t: string) => t.trim().split("\n")[0];
 
+export type Todo = { title: string; status: "open" | "running" | "waiting" | "done"; agent?: string; note?: string };
+
+// The chat's todo list, each item linked to its sub-agent row when `agent` names one (by id, or
+// by name, preferring a live one: rows list archived last). `others` are the rows no item names.
+export function todoRows(todos: Todo[], rows: ReturnType<typeof board>, list: any[]) {
+  const items = todos.map((t) => ({
+    ...t,
+    sub: rows.find((r) => r.id === t.agent) ?? rows.find((r) => list.find((c) => c.id === r.id)?.name === t.agent),
+  }));
+  return { items, others: rows.filter((r) => !items.some((t) => t.sub === r)) };
+}
+
 // One row per direct sub-agent of `parent`, from the chat list and the parent's events.
 // ponytail: only the loaded events; an older task or report is left unset rather than paged in.
 export function board(evs: Ev[], list: any[], parent: string) {
