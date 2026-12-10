@@ -931,7 +931,6 @@ fn save(port: u16, chats: &HashMap<String, Chat>) {
 }
 
 /// Resume every saved chat that has a harness session or something to deliver, under its old id.
-// ponytail: chats are never removed from the list; add archive/delete when it grows.
 fn restore(d: &Daemon) -> anyhow::Result<()> {
     let dir = state_dir(d.port);
     // The list used to live next to the state dir; read it there until the new one exists.
