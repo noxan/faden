@@ -3,7 +3,7 @@ import { marked } from "marked";
 import DOMPurify from "dompurify";
 import { board, nextStatus, stateOf, type Todo, todoRows } from "./board";
 import { group } from "./group";
-import { sidebar } from "./sidebar";
+import { away, sidebar } from "./sidebar";
 import { type Ev, PAGE, editOutbox, getVersion, isOpen, machines, open, outbox, post, restore, s, send, subscribe } from "./store";
 
 // Only components here, so Fast Refresh swaps edits in place and keeps their state.
@@ -13,7 +13,7 @@ import { type Ev, PAGE, editOutbox, getVersion, isOpen, machines, open, outbox, 
 // bottom: read them there, or restore one and go back.
 function Nav() {
   const [archive, setArchive] = useState(false);
-  const archived = machines.reduce((n, m) => n + m.list.filter((c) => c.archived).length, 0);
+  const archived = machines.reduce((n, m) => n + m.list.filter(away).length, 0);
   const harness = () => localStorage.getItem("faden.harness") ?? "claude";
   return (
     <>

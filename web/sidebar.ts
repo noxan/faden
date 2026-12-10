@@ -4,8 +4,11 @@
 // (live vs archived) or gone is top-level.
 export type Tree = { projects: any[]; workspaces: any[] };
 
+// A mirror Conductor no longer lists (closed, archived or done there) leaves the sidebar too.
+export const away = (c: any) => c.archived || (c.conductor && !c.running);
+
 export function sidebar(list: any[], tree: Tree, archive: boolean) {
-  const view = list.filter((c) => !!c.archived === archive);
+  const view = list.filter((c) => !!away(c) === archive);
   const ids = new Set(view.map((c) => c.id));
   const roots = view.filter((c) => !c.parent || !ids.has(c.parent));
   const kids = (p: any) => view.filter((k) => k.parent === p.id);
