@@ -1,6 +1,27 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// One line of a chat's todo list, kept by its agent with the `todos` tool.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Todo {
+    pub title: String,
+    pub status: TodoStatus,
+    /// The sub-agent on it: its name or chat id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TodoStatus {
+    Open,
+    Running,
+    Waiting,
+    Done,
+}
+
 /// What Faden shows for any harness. Each adapter maps its own wire format onto this.
 // ponytail: lives in the binary crate; split into `faden-proto` when the web UI needs TS types.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -79,6 +100,10 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         attention: bool,
     },
+    /// The chat's whole todo list; the latest one wins.
+    Todos {
+        items: Vec<Todo>,
+    },
     /// The harness process ended; `error` says why if it wasn't a clean shutdown.
     Stopped {
         error: Option<String>,
@@ -88,6 +113,14 @@ pub enum Event {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn todos_round_trip() {
+        let json = r#"{"type":"todos","items":[{"title":"a","status":"running","agent":"x","note":"n"},{"title":"b","status":"done"}]}"#;
+        let event: Event = serde_json::from_str(json).unwrap();
+        assert!(matches!(&event, Event::Todos { items } if items[1].status == TodoStatus::Done));
+        assert_eq!(serde_json::to_string(&event).unwrap(), json);
+    }
 
     /// Logs written before `from` and `attention` still load, and humans' events don't grow.
     #[test]

@@ -1,7 +1,7 @@
 //! `faden serve`: owns harness processes and their event logs. Clients talk to it over a
 //! WebSocket on 127.0.0.1; a browser closing or a CLI exiting never touches a running agent.
 
-use crate::event::Event;
+use crate::event::{Event, Todo};
 use crate::proto::{ChatInfo, ClientMsg, Harness, ServerMsg, Turn, Upload, sub_agent_line};
 use crate::{claude, codex};
 use anyhow::Context;
@@ -562,6 +562,7 @@ fn create(
         archived: false,
         auto_name,
         watch,
+        todos: vec![],
     };
     start(d, info, true)
 }
@@ -1054,6 +1055,18 @@ pub fn notify_parent(
     }
 }
 
+/// The `todos` tool: replace `chat`'s todo list.
+pub fn set_todos(d: &Daemon, chat: &str, items: Value) -> Result<String, String> {
+    let items: Vec<Todo> = serde_json::from_value(items).map_err(|e| format!("bad items: {e}"))?;
+    // The list rides along in every chat listing, so keep it a todo list.
+    if items.len() > 100 {
+        return Err("too many items (max 100): drop finished ones".into());
+    }
+    let n = items.len();
+    record(d, chat, Event::Todos { items });
+    Ok(format!("saved {n} items"))
+}
+
 /// Show an approval card in `chat` and wait for the human's answer. No answer means deny.
 pub async fn request_approval(d: &Daemon, chat: &str, tool: String, input: Value) -> bool {
     let id = random_hex(8);
@@ -1152,7 +1165,7 @@ fn record(d: &Daemon, chat: &str, event: Event) {
     let Some(c) = chats.get_mut(chat) else {
         return;
     };
-    let mut new_session = false;
+    let mut save_list = false;
     if let Event::User { text, .. } = &event
         && c.info.auto_name
     {
@@ -1190,12 +1203,16 @@ fn record(d: &Daemon, chat: &str, event: Event) {
         }
         Event::SessionStarted { session_id } if c.info.session.as_ref() != Some(session_id) => {
             c.info.session = Some(session_id.clone());
-            new_session = true;
+            save_list = true;
+        }
+        Event::Todos { items } => {
+            c.info.todos = items.clone();
+            save_list = true;
         }
         _ => {}
     }
     push(d.port, c, event);
-    if new_session {
+    if save_list {
         save(d.port, &chats);
         let _ = d.changed.send(());
     }
@@ -1634,6 +1651,7 @@ mod tests {
             archived: false,
             auto_name: false,
             watch: false,
+            todos: vec![],
         }
     }
 
