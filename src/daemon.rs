@@ -299,7 +299,7 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
             None
         }
         ClientMsg::Send { chat, id, text } => enqueue(d, &chat, id, text).err().map(error),
-        ClientMsg::Remove { chat } => remove(d, &chat).err().map(error),
+        ClientMsg::Archive { chat } => archive(d, &chat).err().map(error),
     }
 }
 
@@ -384,6 +384,7 @@ fn create(
         parent,
         running: true,
         busy: false,
+        archived: false,
     };
     start(d, info, true)
 }
@@ -492,6 +493,9 @@ fn start(d: &Daemon, info: ChatInfo, check: bool) -> Result<ChatInfo, String> {
             save(d.port, &chats);
         }
         let _ = d.changed.send(());
+    }
+    if info.archived {
+        return Ok(info); // listed and readable, but no harness: inbox_rx drops here
     }
 
     let mcp = format!("http://127.0.0.1:{}/mcp/{id}?token={}", d.port, d.token);
@@ -830,26 +834,18 @@ fn state_dir(port: u16) -> PathBuf {
     home.join(format!(".faden/{port}"))
 }
 
-/// Dropping the chat drops its inbox, so its runner ends and the harness is killed.
-fn remove(d: &Daemon, chat: &str) -> Result<(), String> {
+/// Swapping in a dead inbox ends the runner, which kills the harness; log and list entry stay.
+fn archive(d: &Daemon, chat: &str) -> Result<(), String> {
     let mut chats = d.chats.lock().unwrap();
-    let c = chats.get(chat).ok_or(format!("no chat {chat}"))?;
+    let c = chats.get_mut(chat).ok_or(format!("no chat {chat}"))?;
     if c.info.busy {
         return Err(format!(
-            "chat {chat} is working; remove it once its turn ends"
+            "chat {chat} is working; archive it once its turn ends"
         ));
     }
-    // Sub-agent checks walk up the parent chain, so keep the tree whole.
-    if chats
-        .values()
-        .any(|k| k.info.parent.as_deref() == Some(chat))
-    {
-        return Err(format!("chat {chat} has sub-agents; remove them first"));
-    }
-    chats.remove(chat);
+    c.info.archived = true;
+    c.inbox = mpsc::channel(1).0;
     save(d.port, &chats);
-    let _ = std::fs::remove_file(events_path(d.port, chat));
-    let _ = std::fs::remove_file(queue_path(d.port, chat));
     let _ = d.changed.send(());
     Ok(())
 }
@@ -951,7 +947,7 @@ fn restore(d: &Daemon) -> anyhow::Result<()> {
         {
             continue; // never got a message: nothing to bring back
         }
-        info.running = true;
+        info.running = !info.archived;
         if let Err(e) = start(d, info, false) {
             eprintln!("faden: chat {id} not restored: {e}");
         }
@@ -1074,6 +1070,7 @@ mod tests {
             parent: parent.map(Into::into),
             running,
             busy: false,
+            archived: false,
         }
     }
 
