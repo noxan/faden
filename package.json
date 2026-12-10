@@ -1,0 +1,6 @@
+{
+  "name": "faden",
+  "private": true,
+  "workspaces": ["web"],
+  "scripts": { "dev": "bun --filter web dev" }
+}
