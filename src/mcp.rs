@@ -52,7 +52,7 @@ fn tools() -> Value {
         {
             "name": "spawn",
             "description": "Start a sub-agent: a separate Faden chat in its own git worktree and branch, \
-                working on `task` in parallel. It opens its own PR and reports back to you via \
+                working on `task` in parallel. It merges its own work into the default branch and reports back to you via \
                 notify_parent. Returns its chat id.",
             "inputSchema": {
                 "type": "object",

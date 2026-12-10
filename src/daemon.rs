@@ -470,8 +470,9 @@ pub fn spawn_subagent(
     )?;
     let brief = format!(
         "You are a sub-agent started by Faden chat {parent}. You work in your own git worktree \
-         ({}) on branch {branch}. When your work is ready, commit, push and open a PR with \
-         `gh pr create`; you own that PR. Report to your parent with the `notify_parent` tool \
+         ({}) on branch {branch}. When your work is ready, commit atomically, rebase on the \
+         default branch, fast-forward it to your work and push (no PR); you own that merge. \
+         Report to your parent with the `notify_parent` tool \
          (faden MCP server): wake=true when done, blocked or needing a decision; wake=false for \
          progress.\n\nTask:\n{task}",
         path.display()
