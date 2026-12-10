@@ -2,7 +2,7 @@
 //! WebSocket on 127.0.0.1; a browser closing or a CLI exiting never touches a running agent.
 
 use crate::event::Event;
-use crate::proto::{ChatInfo, ClientMsg, Harness, ServerMsg, Turn, Upload};
+use crate::proto::{ChatInfo, ClientMsg, Harness, ServerMsg, Turn, Upload, sub_agent_line};
 use crate::{claude, codex};
 use anyhow::Context;
 use axum::Router;
@@ -305,7 +305,14 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
             text,
             files,
         } => attach(d, &chat, text, files)
-            .and_then(|text| enqueue(d, &chat, id, text))
+            .and_then(|text| {
+                let turn = Turn {
+                    id,
+                    text,
+                    ..Default::default()
+                };
+                enqueue(d, &chat, turn)
+            })
             .err()
             .map(error),
         ClientMsg::Archive { chat } => Some(archive(d, &chat).map_or_else(error, |_| list(d))),
@@ -456,22 +463,33 @@ fn start(d: &Daemon, info: ChatInfo, check: bool) -> Result<ChatInfo, String> {
         };
         append(&events, &error);
         // Without a session the harness remembers nothing: send the message itself again.
-        let text = match &session {
-            Some(_) => Some(RESUME.to_string()),
+        let resend = match &session {
+            Some(_) => Some(Turn {
+                text: RESUME.to_string(),
+                ..Default::default()
+            }),
+            // ponytail: any notes that went with it are not resent; they are still in the log.
             None => log.iter().rev().find_map(|e| match e {
-                Event::User { text, .. } => Some(text.clone()),
+                Event::User {
+                    text,
+                    from,
+                    attention,
+                    ..
+                } => Some(Turn {
+                    text: text.clone(),
+                    from: from.clone(),
+                    attention: *attention,
+                    ..Default::default()
+                }),
                 _ => None,
             }),
         };
         log.push(error);
         // A second restart before the turn started finds it queued already.
-        if let Some(text) = text
-            && queue.turns.first().is_none_or(|t| t.text != text)
+        if let Some(mut turn) = resend
+            && queue.turns.first().is_none_or(|t| t.text != turn.text)
         {
-            let turn = Turn {
-                id: random_hex(8),
-                text,
-            };
+            turn.id = random_hex(8);
             queue.turns.insert(0, turn);
             save_queue(&queue_path(d.port, &id), &queue);
         }
@@ -533,14 +551,13 @@ fn start(d: &Daemon, info: ChatInfo, check: bool) -> Result<ChatInfo, String> {
         let error = res.err().map(|e| format!("{e:#}"));
         if parent.is_some() {
             let why = error.as_deref().unwrap_or("exited");
-            let _ = notify_parent(&d, &id, &format!("sub-agent stopped: {why}"), false);
+            let _ = notify_parent(&d, &id, &format!("sub-agent stopped: {why}"), false, false);
         }
         record(&d, &id, Event::Stopped { error });
     });
     Ok(info)
 }
 
-/// Queue a turn, prefixed with any pending sub-agent notes.
 /// Most a message may carry; base64 in one WebSocket frame must stay under axum's 16 MiB.
 const MAX_UPLOAD: usize = 10 << 20;
 
@@ -583,7 +600,8 @@ fn attach(d: &Daemon, chat: &str, text: String, files: Vec<Upload>) -> Result<St
     Ok(text)
 }
 
-fn enqueue(d: &Daemon, chat: &str, id: String, text: String) -> Result<(), String> {
+/// Queue a turn, taking any pending sub-agent notes with it.
+fn enqueue(d: &Daemon, chat: &str, mut turn: Turn) -> Result<(), String> {
     let mut chats = d.chats.lock().unwrap();
     let c = chats.get_mut(chat).ok_or(format!("no chat {chat}"))?;
     if c.info.archived {
@@ -592,14 +610,12 @@ fn enqueue(d: &Daemon, chat: &str, id: String, text: String) -> Result<(), Strin
         ));
     }
     let queued = Event::Queued {
-        id: id.clone(),
-        text: text.clone(),
+        id: turn.id.clone(),
+        text: turn.text.clone(),
+        from: turn.from.clone(),
+        attention: turn.attention,
     };
-    let text = match c.queue.notes.is_empty() {
-        true => text,
-        false => format!("{}\n\n{text}", c.queue.notes.join("\n")),
-    };
-    let turn = Turn { id, text };
+    turn.notes = c.queue.notes.clone();
     match c.inbox.try_send(turn.clone()) {
         Ok(()) => {
             c.queue.notes.clear();
@@ -661,7 +677,12 @@ pub fn spawn_subagent(
          progress.\n\nTask:\n{task}",
         path.display()
     );
-    enqueue(d, &chat.id, random_hex(8), brief)?;
+    let turn = Turn {
+        id: random_hex(8),
+        text: brief,
+        ..Default::default()
+    };
+    enqueue(d, &chat.id, turn)?;
     Ok(format!(
         "Started sub-agent {} in {} on branch {branch}. It reports back via notify_parent.",
         chat.id,
@@ -725,29 +746,42 @@ fn worktree(cwd: &Path, name: &str, branch: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// The `notify_parent` tool: a note in the parent chat; `wake` also starts a parent turn.
-pub fn notify_parent(d: &Daemon, chat: &str, text: &str, wake: bool) -> Result<String, String> {
+/// The `notify_parent` tool: `wake` starts a parent turn, else a note in the parent chat.
+/// `attention` marks it as needing the human.
+pub fn notify_parent(
+    d: &Daemon,
+    chat: &str,
+    text: &str,
+    wake: bool,
+    attention: bool,
+) -> Result<String, String> {
     let parent = {
         let chats = d.chats.lock().unwrap();
         let c = chats.get(chat).ok_or(format!("no chat {chat}"))?;
         c.info.parent.clone().ok_or("this chat has no parent")?
     };
-    record(
-        d,
-        &parent,
-        Event::AgentNote {
-            from: chat.into(),
-            text: text.into(),
-        },
-    );
-    let msg = format!("[sub-agent {chat}]: {text}");
+    let note = Event::AgentNote {
+        from: chat.into(),
+        text: text.into(),
+        attention,
+    };
     if wake {
-        enqueue(d, &parent, random_hex(8), msg)?;
+        // The turn's own events show the report; a note too would show it twice.
+        let turn = Turn {
+            id: random_hex(8),
+            text: text.into(),
+            from: Some(chat.into()),
+            attention,
+            ..Default::default()
+        };
+        // A parent that can't take a turn still shows it to the human.
+        enqueue(d, &parent, turn).inspect_err(|_| record(d, &parent, note))?;
         Ok("parent woken".into())
     } else {
+        record(d, &parent, note);
         let mut chats = d.chats.lock().unwrap();
         let c = chats.get_mut(&parent).ok_or("parent is gone")?;
-        c.queue.notes.push(msg);
+        c.queue.notes.push(sub_agent_line(chat, text));
         save_queue(&queue_path(d.port, &parent), &c.queue);
         Ok("parent informed".into())
     }
@@ -1328,6 +1362,8 @@ mod tests {
         let user = Event::User {
             id: "u".into(),
             text: "hi".into(),
+            from: None,
+            attention: false,
         };
         let done = Event::TurnCompleted { usage: None };
         let stopped = Event::Stopped { error: None };
@@ -1377,6 +1413,7 @@ mod tests {
         let turn = |id: &str| Turn {
             id: id.into(),
             text: "a\nb".into(),
+            ..Default::default()
         };
         let queue = Queue {
             turns: vec![turn("1"), turn("2")],

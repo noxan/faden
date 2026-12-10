@@ -6,15 +6,27 @@ use serde_json::Value;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
-    /// A human message accepted into the chat's queue; its `User` event follows when its turn starts.
+    /// A message accepted into the chat's queue; its `User` event follows when its turn starts.
     Queued {
         id: String,
         text: String,
+        /// The sub-agent that sent it; `None` for a human.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
+        /// That sub-agent needs a human to decide or act.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        attention: bool,
     },
-    /// A human message, logged when its turn starts. `id` comes from the client.
+    /// A message that starts a turn, logged when it does. A human's `id` comes from the client.
     User {
         id: String,
         text: String,
+        /// The sub-agent that sent it; `None` for a human.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
+        /// That sub-agent needs a human to decide or act.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        attention: bool,
     },
     SessionStarted {
         session_id: String,
@@ -59,9 +71,38 @@ pub enum Event {
     AgentNote {
         from: String,
         text: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        attention: bool,
     },
     /// The harness process ended; `error` says why if it wasn't a clean shutdown.
     Stopped {
         error: Option<String>,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Logs written before `from` and `attention` still load, and humans' events don't grow.
+    #[test]
+    fn sender_fields_default_to_a_human() {
+        for old in [
+            r#"{"type":"user","id":"u","text":"hi"}"#,
+            r#"{"type":"queued","id":"u","text":"hi"}"#,
+            r#"{"type":"agent_note","from":"a","text":"hi"}"#,
+        ] {
+            let event: Event = serde_json::from_str(old).unwrap();
+            assert_eq!(serde_json::to_string(&event).unwrap(), old);
+        }
+        let new = r#"{"type":"user","id":"u","text":"hi","from":"a","attention":true}"#;
+        let event = Event::User {
+            id: "u".into(),
+            text: "hi".into(),
+            from: Some("a".into()),
+            attention: true,
+        };
+        assert_eq!(serde_json::from_str::<Event>(new).unwrap(), event);
+        assert_eq!(serde_json::to_string(&event).unwrap(), new);
+    }
 }

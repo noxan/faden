@@ -39,10 +39,48 @@ pub struct ChatInfo {
 }
 
 /// One human message waiting for its turn.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct Turn {
     pub id: String,
+    /// What its sender wrote, as logged.
     pub text: String,
+    /// The sub-agent that sent it; `None` for a human.
+    #[serde(default)]
+    pub from: Option<String>,
+    #[serde(default)]
+    pub attention: bool,
+    /// Sub-agent notes the harness gets ahead of `text`.
+    #[serde(default)]
+    pub notes: Vec<String>,
+}
+
+impl Turn {
+    /// What the harness is sent.
+    pub fn prompt(&self) -> String {
+        let text = match &self.from {
+            Some(from) => sub_agent_line(from, &self.text),
+            None => self.text.clone(),
+        };
+        match self.notes.is_empty() {
+            true => text,
+            false => format!("{}\n\n{text}", self.notes.join("\n")),
+        }
+    }
+
+    /// Logged when its turn starts.
+    pub fn started(&self) -> Event {
+        Event::User {
+            id: self.id.clone(),
+            text: self.text.clone(),
+            from: self.from.clone(),
+            attention: self.attention,
+        }
+    }
+}
+
+/// How an agent reads a sub-agent's report.
+pub fn sub_agent_line(from: &str, text: &str) -> String {
+    format!("[sub-agent {from}]: {text}")
 }
 
 #[derive(Debug, Serialize, Deserialize)]

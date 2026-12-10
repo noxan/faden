@@ -116,6 +116,8 @@ fn history_from(transcript: &str) -> Vec<Event> {
                 (Some("user"), Some(text)) => vec![Event::User {
                     id: str_of(&v["uuid"]),
                     text: text.into(),
+                    from: None,
+                    attention: false,
                 }],
                 (Some("user" | "assistant"), _) => parse_line(line),
                 _ => vec![], // attachment, api-request, mode, …
@@ -178,12 +180,8 @@ pub async fn run(
     let mut lines = BufReader::new(child.stdout.take().expect("piped")).lines();
 
     while let Some(turn) = inbox.recv().await {
-        emit(Event::User {
-            id: turn.id,
-            text: turn.text.clone(),
-        });
-        let user =
-            serde_json::json!({"type": "user", "message": {"role": "user", "content": turn.text}});
+        emit(turn.started());
+        let user = serde_json::json!({"type": "user", "message": {"role": "user", "content": turn.prompt()}});
         stdin.write_all(format!("{user}\n").as_bytes()).await?;
         'turn: loop {
             let Some(line) = lines.next_line().await? else {
@@ -308,7 +306,9 @@ mod tests {
             vec![
                 Event::User {
                     id: "u1".into(),
-                    text: "hi".into()
+                    text: "hi".into(),
+                    from: None,
+                    attention: false,
                 },
                 Event::ToolStarted {
                     id: "t1".into(),

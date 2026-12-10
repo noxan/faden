@@ -153,6 +153,8 @@ fn history_from(rollout: &str) -> Vec<Event> {
                         .as_str()
                         .map_or_else(|| str_of(&item["id"]), Into::into),
                     text: text(),
+                    from: None,
+                    attention: false,
                 }],
                 Some("AgentMessage") => vec![Event::Text { text: text() }],
                 _ => {
@@ -405,11 +407,8 @@ pub async fn run<F: Future<Output = bool>>(
     });
 
     while let Some(turn) = inbox.recv().await {
-        emit(Event::User {
-            id: turn.id,
-            text: turn.text.clone(),
-        });
-        let input = json!([{"type": "text", "text": turn.text}]);
+        emit(turn.started());
+        let input = json!([{"type": "text", "text": turn.prompt()}]);
         rpc.call(
             "turn/start",
             json!({"threadId": thread_id, "input": input}),
@@ -553,7 +552,9 @@ mod tests {
             vec![
                 Event::User {
                     id: "i1".into(),
-                    text: "hi".into()
+                    text: "hi".into(),
+                    from: None,
+                    attention: false,
                 },
                 started("c1", "command", json!({"command": "ls"})),
                 done("c1", "a.txt"),

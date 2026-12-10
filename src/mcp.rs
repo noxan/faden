@@ -83,12 +83,14 @@ fn tools() -> Value {
             "name": "notify_parent",
             "description": "Report to the chat that spawned you. wake=true starts a turn in the parent \
                 (use when done, blocked, or a decision is needed); wake=false only informs it, and \
-                the parent sees the note with its next message.",
+                the parent sees the note with its next message. The human sees reports collapsed \
+                unless attention=true.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "text": {"type": "string"},
-                    "wake": {"type": "boolean", "default": false}
+                    "wake": {"type": "boolean", "default": false},
+                    "attention": {"type": "boolean", "default": false, "description": "True only when a human must decide or act; done/progress reports are false."}
                 },
                 "required": ["text"]
             }
@@ -130,7 +132,8 @@ fn call(d: &Daemon, chat: &str, name: &Value, args: &Value) -> Value {
         }
         "notify_parent" => {
             let text = args["text"].as_str().unwrap_or_default();
-            notify_parent(d, chat, text, args["wake"].as_bool().unwrap_or(false))
+            let flag = |k: &str| args[k].as_bool().unwrap_or(false);
+            notify_parent(d, chat, text, flag("wake"), flag("attention"))
         }
         other => Err(format!("unknown tool {other}")),
     };
