@@ -3,22 +3,18 @@ import { marked } from "marked";
 import DOMPurify from "dompurify";
 import { board, nextStatus, stateOf, type Todo, todoRows } from "./board";
 import { group } from "./group";
+import { sidebar } from "./sidebar";
 import { type Ev, PAGE, editOutbox, getVersion, isOpen, machines, open, outbox, post, restore, s, send, subscribe } from "./store";
 
 // Only components here, so Fast Refresh swaps edits in place and keeps their state.
 
-// Sidebar: each machine, then its chats as a tree (each chat under the chat that spawned it).
-// Archived chats live only in a second view, opened from the bottom: read them there, or
-// restore one and go back. A chat whose parent is in the other view shows at the top level.
-function tree(list: any[]) {
-  const ids = new Set(list.map((c) => c.id));
-  const kids = (p: any) => list.filter((k) => k.parent === p.id);
-  return { kids, roots: list.filter((c) => !c.parent || !ids.has(c.parent)) };
-}
-
+// Sidebar: each machine, its projects and their workspaces, then chats as a tree (each chat
+// under the chat that spawned it). Archived chats live only in a second view, opened from the
+// bottom: read them there, or restore one and go back.
 function Nav() {
   const [archive, setArchive] = useState(false);
   const archived = machines.reduce((n, m) => n + m.list.filter((c) => c.archived).length, 0);
+  const harness = () => localStorage.getItem("faden.harness") ?? "claude";
   return (
     <>
       <div id="chats">
@@ -28,13 +24,13 @@ function Nav() {
           </button>
         )}
         {machines.map((m) => {
-          const { kids, roots } = tree(m.list.filter((c) => !!c.archived === archive));
+          const { projects, loose, kids } = sidebar(m.list, m.tree, archive);
           const row = (c: any, depth: number): React.ReactNode => (
             <Fragment key={c.id}>
               <div
                 className={`chat${isOpen(m, c.id) ? " on" : ""}${c.archived ? " archived" : ""}`}
                 // One 18px step per level: a child's └ sits under its parent's ring, its ring under the name.
-                style={{ paddingLeft: `${16 + Math.max(0, depth - 1) * 18}px` }}
+                style={{ paddingLeft: `${28 + Math.max(0, depth - 1) * 18}px` }}
                 title={c.cwd}
                 onClick={() => open(m, c.id)}
               >
@@ -63,10 +59,39 @@ function Nav() {
               {kids(c).map((k) => row(k, depth + 1))}
             </Fragment>
           );
+          // A group header with an optional ＋ (hidden in the archived view).
+          const head = (cls: string, label: string, title: string, add?: [string, () => void]) => (
+            <div className={cls} title={title}>
+              <span className="label">{label}</span>
+              {add && !archive && (
+                <button className="rm" disabled={!m.up} title={add[0]} aria-label={add[0]} onClick={add[1]}>
+                  +
+                </button>
+              )}
+            </div>
+          );
           return (
             <Fragment key={m.name}>
               <div className="machine">{m.up ? m.name : `${m.name} (offline)`}</div>
-              {roots.map((c) => row(c, 0))}
+              {projects.map(({ p, workspaces }) => (
+                <Fragment key={p.id}>
+                  {head("project", p.name, p.id, [`New workspace in ${p.name}`, () => {
+                    const name = prompt(`New workspace in ${p.name}: branch name (kebab-case)`)?.trim();
+                    if (name) send(m, { type: "new_workspace", project: p.id, name, harness: harness() });
+                  }])}
+                  {workspaces.map(({ w, roots }) => (
+                    <Fragment key={w.id}>
+                      {head("workspace", w.branch && w.branch !== w.name ? `${w.name} · ${w.branch}` : w.name, w.path, [
+                        `New chat in ${w.name}`,
+                        () => send(m, { type: "create", harness: harness(), session: null, model: null, permission_mode: "auto", workspace: w.id }),
+                      ])}
+                      {roots.map((c) => row(c, 0))}
+                    </Fragment>
+                  ))}
+                </Fragment>
+              ))}
+              {loose.length > 0 && head("project", "Other folders", "Chats outside any added repo")}
+              {loose.map((c) => row(c, 0))}
             </Fragment>
           );
         })}
@@ -477,9 +502,10 @@ function Log() {
 
 // Machines have different paths, so each remembers its own folder.
 const cwdKey = (i: number) => `faden.cwd.${machines[i].name}`;
-const savedCwd = (i: number) => localStorage.getItem(cwdKey(i)) ?? "";
+const savedCwd = (i: number) => localStorage.getItem(cwdKey(i)) ?? "~/workspace/";
 
-// New chat: harness + absolute folder (the daemon checks it); the folder is remembered.
+// New chat in any folder (the daemon checks it; ~ is its home), or add the folder as a repo.
+// The folder is remembered; workspaces' own ＋ buttons use the harness picked here.
 function NewChat() {
   const [machine, setMachine] = useState(Math.min(+(localStorage.getItem("faden.machine") ?? 0), machines.length - 1));
   const [cwd, setCwd] = useState(() => savedCwd(machine));
@@ -500,12 +526,19 @@ function NewChat() {
       }}>
         {machines.map((m, i) => <option key={m.name} value={i}>{m.name}</option>)}
       </select>
-      <select id="harness" value={harness} onChange={(e) => setHarness(e.target.value)}>
+      <select id="harness" value={harness} onChange={(e) => (setHarness(e.target.value), localStorage.setItem("faden.harness", e.target.value))}>
         <option>claude</option>
         <option>codex</option>
       </select>
-      <input placeholder="/absolute/folder" required value={cwd} onChange={(e) => setCwd(e.target.value)} />
+      <input placeholder="~/workspace/repo" required value={cwd} onChange={(e) => setCwd(e.target.value)} />
       <button disabled={!machines[machine].up}>New chat</button>
+      <button
+        type="button"
+        disabled={!machines[machine].up || !cwd.trim()}
+        onClick={() => (localStorage.setItem(cwdKey(machine), cwd.trim()), send(machines[machine], { type: "add_repo", path: cwd.trim() }))}
+      >
+        Add repo
+      </button>
     </form>
   );
 }

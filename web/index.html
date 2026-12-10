@@ -11,6 +11,10 @@
   nav div { padding: 4px 8px; cursor: pointer; } nav .on { background: #eee; }
   nav .machine { font-weight: 600; cursor: default; background: #f6f6f6; }
   nav .chat { display: flex; align-items: center; white-space: pre; }
+  nav .project, nav .workspace { display: flex; align-items: center; cursor: default; color: #555; }
+  nav .project { font-weight: 500; }
+  nav .workspace { padding-left: 18px; font-size: 13px; }
+  nav .project:hover .rm, nav .workspace:hover .rm { opacity: 0.6; }
   nav .label { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
   .rm { margin-left: auto; border: none; background: none; cursor: pointer; opacity: 0; }
   nav .chat.archived { color: #999; }
