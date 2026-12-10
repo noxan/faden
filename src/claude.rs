@@ -106,8 +106,13 @@ pub struct Terminal {
     pub cwd: PathBuf,
     pub name: String,
     pub pid: u32,
-    /// Run by Conductor, not a terminal.
+    /// Run by Conductor, not a terminal; then the fields below come from Conductor.
     pub conductor: bool,
+    /// The session that started this one.
+    pub parent: Option<String>,
+    pub busy: bool,
+    /// Waits for the human: a question, plan or permission.
+    pub waiting: bool,
 }
 
 /// The sessions open in a terminal here, from `~/.claude/sessions/<pid>.json`.
@@ -140,6 +145,9 @@ pub fn terminals() -> Vec<Terminal> {
                 name: str_of(&v["name"]),
                 pid,
                 conductor: false,
+                parent: None,
+                busy: false,
+                waiting: false,
             })
         })
         .collect()

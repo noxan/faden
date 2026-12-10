@@ -4,10 +4,21 @@ use crate::claude::{Terminal, check_session_id};
 use serde_json::Value;
 use std::path::PathBuf;
 
-/// What Conductor's sidebar shows: Claude sessions not closed or hidden, in workspaces not archived.
-const QUERY: &str =
-    "select s.claude_session_id as session, w.workspace_path as cwd, s.title as name
+/// What Conductor's sidebar shows: Claude sessions not closed or hidden, in workspaces not
+/// archived. State and parent are read as Conductor's own sidebar and the agent tree read them:
+/// a session's parent is the one that started it, or else the one that started its workspace.
+const QUERY: &str = "select s.claude_session_id as session, w.workspace_path as cwd, s.title as name,
+    (select p.claude_session_id from sessions p
+        where p.id = coalesce(s.created_by_session_id, w.created_by_session_id)) as parent,
+    -- waiting: a turn ended with background tasks still running
+    s.status in ('working', 'waiting')
+        or coalesce(json_array_length(json_extract(st.live_state, '$.backgroundTasks')), 0) > 0 as busy,
+    s.status in ('needs_user_permission', 'needs_user_input', 'needs_plan_response')
+        or coalesce(json_array_length(json_extract(st.live_state, '$.activeQuestions')), 0) > 0
+        or json_extract(st.live_state, '$.activeUserInteraction') is not null
+        or json_extract(st.live_state, '$.proposedPlan') is not null as waiting
     from sessions s join workspaces w on s.workspace_id = w.id
+    left join session_state st on st.session_id = s.id
     where w.state = 'ready' and s.agent_type = 'claude' and s.claude_session_id is not null
     and s.closed_at is null and coalesce(s.is_hidden, 0) = 0";
 
@@ -57,6 +68,12 @@ fn parse(json: &str) -> Vec<Terminal> {
                 name: r["name"].as_str().unwrap_or_default().into(),
                 pid: 0,
                 conductor: true,
+                parent: r["parent"]
+                    .as_str()
+                    .filter(|p| *p != session)
+                    .map(Into::into),
+                busy: r["busy"] == 1,
+                waiting: r["waiting"] == 1,
             })
         })
         .collect()
@@ -80,7 +97,7 @@ mod tests {
     #[test]
     fn rows_to_sessions() {
         assert!(parse("").is_empty());
-        let rows = r#"[{"session":"a-1","cwd":"/w/x","name":"Fix it"},
+        let rows = r#"[{"session":"a-1","cwd":"/w/x","name":"Fix it","parent":"p-1","busy":1,"waiting":0},
             {"session":"../evil","cwd":"/w/y","name":"bad"},
             {"session":null,"cwd":"/w/z","name":"none"}]"#;
         let s = parse(rows);
@@ -89,6 +106,7 @@ mod tests {
             (s[0].session.as_str(), s[0].name.as_str()),
             ("a-1", "Fix it")
         );
-        assert!(s[0].conductor);
+        assert!(s[0].conductor && s[0].busy && !s[0].waiting);
+        assert_eq!(s[0].parent.as_deref(), Some("p-1"));
     }
 }

@@ -774,7 +774,8 @@ fn start(d: &Daemon, info: ChatInfo, check: bool) -> Result<ChatInfo, String> {
             .unwrap()
             .get(&id)
             .is_some_and(|c| c.info.archived);
-        if parent.is_some() && !archived {
+        // A mirror's parent is a mirror too: it takes no notes.
+        if parent.is_some() && !archived && !watch {
             let why = error.as_deref().unwrap_or("exited");
             let _ = notify_parent(&d, &id, &format!("sub-agent stopped: {why}"), false, false);
         }
@@ -1209,7 +1210,9 @@ fn record(d: &Daemon, chat: &str, event: Event) {
     }
     match &event {
         // Turn start/end changes the list, so sidebars can show which chats are working.
-        Event::User { .. } | Event::TurnCompleted { .. } => {
+        // A Conductor mirror's state comes from Conductor instead (see `discover`): its
+        // transcripts don't mark a turn's end.
+        Event::User { .. } | Event::TurnCompleted { .. } if !c.info.conductor => {
             c.info.busy = matches!(event, Event::User { .. });
             // The turn started: the message now lives in the log, not the queue.
             // ponytail: a crash between the two writes sends it twice, rather than never.
@@ -1236,7 +1239,7 @@ fn record(d: &Daemon, chat: &str, event: Event) {
         }
         // A turn the harness starts itself (e.g. a background task finished) has no User event.
         Event::Text { .. } | Event::ToolStarted { .. } | Event::ToolFinished { .. }
-            if !c.info.busy =>
+            if !c.info.busy && !c.info.conductor =>
         {
             c.info.busy = true;
             let _ = d.changed.send(());
@@ -1548,6 +1551,33 @@ async fn discover(d: Daemon) {
             };
             if let Err(e) = res {
                 eprintln!("faden: cannot mirror session {}: {e}", t.session);
+            }
+        }
+        // Conductor's mirrors take state and parent from Conductor.
+        {
+            let mut chats = d.chats.lock().unwrap();
+            let ids: HashMap<String, String> = chats
+                .values()
+                .filter_map(|c| Some((c.info.session.clone()?, c.info.id.clone())))
+                .collect();
+            let mut moved = false;
+            for t in open.iter().filter(|t| t.conductor) {
+                let Some(c) = ids.get(&t.session).and_then(|id| chats.get_mut(id)) else {
+                    continue;
+                };
+                if !c.info.watch {
+                    continue; // taken over by faden
+                }
+                let parent = t.parent.as_ref().and_then(|p| ids.get(p)).cloned();
+                let state = (parent, t.busy, t.waiting);
+                if (c.info.parent.clone(), c.info.busy, c.info.waiting) != state {
+                    moved |= c.info.parent != state.0;
+                    (c.info.parent, c.info.busy, c.info.waiting) = state;
+                    let _ = d.changed.send(());
+                }
+            }
+            if moved {
+                save(d.port, &chats);
             }
         }
         // Its terminal closed, or Conductor closed or archived it: stop following; it stays readable.
