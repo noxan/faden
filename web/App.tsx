@@ -343,6 +343,21 @@ function Compose() {
       </div>
     );
   }
+  // A mirror of a terminal session takes no messages either: they belong in that terminal.
+  if (info?.watch) {
+    const { m, id } = s.current!;
+    return (
+      <div className="banner">
+        {info.running ? "Mirrors a Claude session open in a terminal; read-only here." : "Mirrored a terminal session that has closed."}
+        <button
+          disabled={!m.up || info.busy}
+          onClick={() => confirm(`Archive "${info.name || id}"? It stops being mirrored.`) && send(m, { type: "archive", chat: id })}
+        >
+          Archive
+        </button>
+      </div>
+    );
+  }
   return (
     <>
       {files.length > 0 && (
@@ -412,8 +427,7 @@ export function App() {
       </nav>
       <main>
         <Log />
-        {/* A mirror of a terminal session takes no messages. */}
-        {!(s.current && s.current.m.list.find((c) => c.id === s.current!.id)?.watch) && <Compose />}
+        <Compose />
       </main>
     </>
   );
