@@ -202,7 +202,7 @@ fn str_of(v: &Value) -> String {
 }
 
 /// `tool_result.content` is either a string or a list of `{type:"text", text}` blocks.
-fn tool_output(c: &Value) -> String {
+pub fn tool_output(c: &Value) -> String {
     match c {
         Value::String(s) => s.clone(),
         Value::Array(parts) => parts

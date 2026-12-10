@@ -5,6 +5,7 @@
 //! - notifications: `{method, params}` without an id (the event stream);
 //! - server requests: `{id, method, params}`, e.g. asking us to approve a command.
 
+use crate::claude::tool_output;
 use crate::event::Event;
 use crate::proto::Turn;
 use anyhow::{Context, anyhow, bail};
@@ -40,8 +41,10 @@ pub fn parse_notification(v: &Value) -> Vec<Event> {
         }],
         Some("item/completed") if TOOL_ITEMS.contains(&kind) => vec![Event::ToolFinished {
             id: str_of(&item["id"]),
-            output: str_of(&item["aggregatedOutput"]),
-            is_error: item["status"] != "completed" || item["exitCode"].as_i64().unwrap_or(0) != 0,
+            output: output_of(item),
+            // webSearch items carry no status.
+            is_error: item["status"].as_str().is_some_and(|s| s != "completed")
+                || item["exitCode"].as_i64().unwrap_or(0) != 0,
         }],
         // Same contract as Claude: a turn always ends with TurnCompleted, a failed one after an Error.
         Some("turn/completed") => {
@@ -77,6 +80,26 @@ fn tool_input(item: &Value) -> Value {
         Some("fileChange") => item["changes"].clone(),
         Some("webSearch") => json!({"query": item["query"]}),
         _ => item["arguments"].clone(),
+    }
+}
+
+fn output_of(item: &Value) -> String {
+    match item["type"].as_str() {
+        Some("commandExecution") => str_of(&item["aggregatedOutput"]),
+        Some("mcpToolCall") => match item["error"]["message"].as_str() {
+            Some(message) => message.into(),
+            None => tool_output(&item["result"]["content"]),
+        },
+        Some("dynamicToolCall") => tool_output(&item["contentItems"]),
+        Some("webSearch") => str_of(&item["query"]),
+        Some("fileChange") => item["changes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|c| format!("{} {}", str_of(&c["kind"]["type"]), str_of(&c["path"])))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
     }
 }
 
@@ -274,6 +297,47 @@ mod tests {
                 Event::TurnCompleted { usage: None },
             ]
         );
+    }
+
+    fn finished(item: Value) -> (String, bool) {
+        let v = json!({"method": "item/completed", "params": {"item": item}});
+        match parse_notification(&v).pop() {
+            Some(Event::ToolFinished {
+                output, is_error, ..
+            }) => (output, is_error),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn mcp_tool_output() {
+        let ok = json!({"type": "mcpToolCall", "id": "m", "status": "completed", "error": null,
+            "result": {"content": [{"type": "text", "text": "a"}, {"type": "text", "text": "b"}]}});
+        assert_eq!(finished(ok), ("a\nb".into(), false));
+        let failed = json!({"type": "mcpToolCall", "id": "m", "status": "failed", "result": null,
+            "error": {"message": "timeout"}});
+        assert_eq!(finished(failed), ("timeout".into(), true));
+    }
+
+    #[test]
+    fn file_change_output() {
+        let item = json!({"type": "fileChange", "id": "f", "status": "completed", "changes": [
+            {"path": "a.rs", "kind": {"type": "add"}, "diff": ""},
+            {"path": "b.rs", "kind": {"type": "update"}, "diff": ""}]});
+        assert_eq!(finished(item), ("add a.rs\nupdate b.rs".into(), false));
+    }
+
+    #[test]
+    fn web_search_output() {
+        let item = json!({"type": "webSearch", "id": "w", "query": "rust"});
+        assert_eq!(finished(item), ("rust".into(), false));
+    }
+
+    #[test]
+    fn dynamic_tool_output() {
+        let item = json!({"type": "dynamicToolCall", "id": "d", "status": "completed",
+            "contentItems": [{"type": "inputText", "text": "ok"}]});
+        assert_eq!(finished(item), ("ok".into(), false));
     }
 
     #[test]
