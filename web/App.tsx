@@ -348,11 +348,12 @@ function Compose() {
     const { m, id } = s.current!;
     return (
       <div className="banner">
-        {info.running
-          ? "Mirrors a Claude session open in a terminal. Close it there to continue here."
-          : "Its terminal has closed."}
+        {info.running ? `Runs in a terminal on ${m.name}; read-only here.` : `Its terminal on ${m.name} has closed.`}
+        <button disabled={!m.up} onClick={() => send(m, { type: "reveal", chat: id })}>
+          {info.running ? "Show terminal" : "Open in terminal"}
+        </button>
         {!info.running && (
-          <button disabled={!m.up} onClick={() => restore(m, id, "take_over")}>
+          <button className="secondary" disabled={!m.up} onClick={() => restore(m, id, "take_over")}>
             Continue here
           </button>
         )}
