@@ -106,6 +106,7 @@ pub async fn send(port: u16, chat: String, text: String) -> anyhow::Result<bool>
     conn.send(ClientMsg::Subscribe {
         chat: chat.clone(),
         after_seq: None,
+        tail: None,
     })
     .await?;
     let id = random_hex(8);
@@ -141,6 +142,7 @@ pub async fn watch(port: u16, chat: String, after: u64) -> anyhow::Result<()> {
     conn.send(ClientMsg::Subscribe {
         chat,
         after_seq: Some(after),
+        tail: None,
     })
     .await?;
     loop {

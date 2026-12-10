@@ -181,18 +181,44 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
                 .collect();
             Some(ServerMsg::Chats { chats })
         }
-        ClientMsg::Subscribe { chat, after_seq } => {
+        ClientMsg::Subscribe {
+            chat,
+            after_seq,
+            tail,
+        } => {
             // Backlog and live receiver are taken under one lock, so no event falls between them.
             let chats = d.chats.lock().unwrap();
             let Some(c) = chats.get(&chat) else {
                 return Some(error(format!("no chat {chat}")));
             };
-            let after = after_seq.unwrap_or(c.log.len() as u64);
+            let len = c.log.len() as u64;
+            let after = match tail {
+                Some(n) => len.saturating_sub(n),
+                None => after_seq.unwrap_or(len),
+            };
             let backlog: Vec<Event> = c.log.iter().skip(after as usize).cloned().collect();
             let live = c.live.subscribe();
             drop(chats);
             tokio::spawn(forward(d.clone(), chat, after, backlog, live, out.clone()));
             None
+        }
+        ClientMsg::History {
+            chat,
+            before_seq,
+            limit,
+        } => {
+            let chats = d.chats.lock().unwrap();
+            let Some(c) = chats.get(&chat) else {
+                return Some(error(format!("no chat {chat}")));
+            };
+            // seq n is log[n - 1]; return seqs [first, before_seq).
+            let end = (before_seq.saturating_sub(1) as usize).min(c.log.len());
+            let start = end.saturating_sub(limit as usize);
+            Some(ServerMsg::History {
+                chat: chat.clone(),
+                first_seq: start as u64 + 1,
+                events: c.log[start..end].to_vec(),
+            })
         }
         ClientMsg::Send { chat, id, text } => enqueue(d, &chat, id, text).err().map(error),
     }

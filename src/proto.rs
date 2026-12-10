@@ -49,9 +49,18 @@ pub enum ClientMsg {
     },
     List,
     /// Stream a chat's events with `seq > after_seq`, then live. `None` = live only.
+    /// `tail` instead starts with the last `tail` events.
     Subscribe {
         chat: String,
         after_seq: Option<u64>,
+        #[serde(default)]
+        tail: Option<u64>,
+    },
+    /// Up to `limit` events before `before_seq`, for loading older history on demand.
+    History {
+        chat: String,
+        before_seq: u64,
+        limit: u64,
     },
     /// Queue a message; turns run one at a time in order.
     Send {
@@ -74,6 +83,12 @@ pub enum ServerMsg {
         chat: String,
         seq: u64,
         event: Event,
+    },
+    /// Reply to `History`: `events[0]` has seq `first_seq`.
+    History {
+        chat: String,
+        first_seq: u64,
+        events: Vec<Event>,
     },
     Error {
         message: String,
