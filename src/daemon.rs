@@ -424,6 +424,10 @@ fn enqueue(d: &Daemon, chat: &str, id: String, text: String) -> Result<(), Strin
     }
     let mut chats = d.chats.lock().unwrap();
     let c = chats.get_mut(chat).ok_or(format!("no chat {chat}"))?;
+    let queued = Event::Queued {
+        id: id.clone(),
+        text: text.clone(),
+    };
     let text = match c.notes.is_empty() {
         true => text,
         false => format!("{}\n\n{text}", c.notes.join("\n")),
@@ -431,6 +435,8 @@ fn enqueue(d: &Daemon, chat: &str, id: String, text: String) -> Result<(), Strin
     match c.inbox.try_send(Turn { id, text }) {
         Ok(()) => {
             c.notes.clear();
+            // Under the chat lock, so it is logged before the runner can log the turn's User event.
+            push(c, queued);
             Ok(())
         }
         Err(mpsc::error::TrySendError::Full(_)) => Err("queue full (32 messages)".into()),
@@ -587,15 +593,17 @@ fn record(d: &Daemon, chat: &str, event: Event) {
         }
         Event::SessionStarted { session_id } if c.info.session.as_ref() != Some(session_id) => {
             c.info.session = Some(session_id.clone());
-            let seq = c.log.len() as u64 + 1;
-            c.log.push(event.clone());
-            let _ = c.live.send((seq, event));
+            push(c, event);
             save(d.port, &chats);
             let _ = d.changed.send(());
             return;
         }
         _ => {}
     }
+    push(c, event);
+}
+
+fn push(c: &mut Chat, event: Event) {
     c.log.push(event.clone());
     let _ = c.live.send((c.log.len() as u64, event)); // Err = nobody subscribed
 }

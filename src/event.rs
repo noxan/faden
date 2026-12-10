@@ -6,6 +6,11 @@ use serde_json::Value;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
+    /// A human message accepted into the chat's queue; its `User` event follows when its turn starts.
+    Queued {
+        id: String,
+        text: String,
+    },
     /// A human message, logged when its turn starts. `id` comes from the client.
     User {
         id: String,
