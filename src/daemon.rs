@@ -1590,6 +1590,7 @@ fn take_over(d: &Daemon, chat: &str) -> Result<(), String> {
         ));
     }
     info.watch = false;
+    info.conductor = false; // faden runs it now: its state comes from its own events
     info.archived = false;
     info.running = true;
     start(d, info, false)?;
