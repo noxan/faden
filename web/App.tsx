@@ -1,6 +1,7 @@
 import { FormEvent, Fragment, memo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { marked } from "marked";
 import DOMPurify from "dompurify";
+import { group } from "./group";
 import { type Ev, PAGE, getVersion, isOpen, machines, open, s, send, subscribe } from "./store";
 
 // Only components here, so Fast Refresh swaps edits in place and keeps their state.
@@ -71,6 +72,18 @@ const Event = memo(function Event({ e, allowed }: { e: Ev; allowed?: boolean }) 
   }
 });
 
+// Tool calls stay collapsed; <details> keeps its open state while the run grows.
+function Tools({ evs }: { evs: Ev[] }) {
+  const names = evs.filter((e) => e.type === "tool_started").map((e) => e.name);
+  const failed = evs.some((e) => e.type === "tool_finished" && e.is_error);
+  return (
+    <details className={failed ? "tool error" : "tool"}>
+      <summary>{`${names.length} tool call${names.length === 1 ? "" : "s"}: ${[...new Set(names)].join(", ")}`}</summary>
+      {evs.map((e, i) => <Event key={i} e={e} />)}
+    </details>
+  );
+}
+
 function Log() {
   const ref = useRef<HTMLDivElement>(null);
   const c = s.current && s.current.m.chats[s.current.id];
@@ -97,7 +110,10 @@ function Log() {
           {`Load earlier (${c.first - 1} more)`}
         </div>
       )}
-      {c?.evs.map((e, i) => <Event key={c.first! + i} e={e} allowed={outcomes.get(e.id)} />)}
+      {c &&
+        group(c.evs, c.first!).map((it) =>
+          it.tools ? <Tools key={it.key} evs={it.evs} /> : <Event key={it.key} e={it.evs[0]} allowed={outcomes.get(it.evs[0].id)} />,
+        )}
       {pending.map((e) => <div key={e.id} className="user pending" title="queued">{e.text}</div>)}
       {s.notes.map((n, i) => <div key={`n${i}`} className={n.cls}>{n.text}</div>)}
     </div>
