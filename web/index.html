@@ -9,6 +9,8 @@
   nav { width: 220px; flex-shrink: 0; border-right: 1px solid #ddd; overflow: auto; }
   nav div { padding: 8px; cursor: pointer; } nav .on { background: #eee; }
   nav .machine { font-weight: 600; cursor: default; background: #f6f6f6; }
+  .busy::after { content: " ●"; color: #2a2; animation: pulse 0.8s infinite alternate; }
+  @keyframes pulse { to { opacity: 0.2; } }
   main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
   #log { flex: 1; overflow: auto; padding: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
   .user { font-weight: 600; margin-top: 12px; } .tool { color: #666; font-family: monospace; }

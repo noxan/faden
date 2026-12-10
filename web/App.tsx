@@ -19,6 +19,7 @@ function Nav() {
               onClick={() => open(m, c.id)}
             >
               {`${depth ? "└ " : ""}${c.harness} · ${c.cwd.split("/").pop()} · ${c.id}${c.running ? "" : " (stopped)"}`}
+              {c.busy && <span className="busy" role="status" aria-label="working" title="working" />}
             </div>
             {m.list.filter((k) => k.parent === c.id).map((k) => row(k, depth + 1))}
           </Fragment>
