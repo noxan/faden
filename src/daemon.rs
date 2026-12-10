@@ -350,6 +350,7 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
             .err()
             .map(error),
         ClientMsg::Archive { chat } => Some(archive(d, &chat).map_or_else(error, |_| list(d))),
+        ClientMsg::Unarchive { chat } => unarchive(d, &chat).err().map(error),
     }
 }
 
@@ -1072,6 +1073,26 @@ fn archive(d: &Daemon, chat: &str) -> Result<(), String> {
                 .output();
         }
     }
+    Ok(())
+}
+
+/// Start the chat afresh from its saved log; subscribers of the old entry must subscribe again.
+fn unarchive(d: &Daemon, chat: &str) -> Result<(), String> {
+    let mut info = {
+        let chats = d.chats.lock().unwrap();
+        chats
+            .get(chat)
+            .ok_or(format!("no chat {chat}"))?
+            .info
+            .clone()
+    };
+    if !info.archived {
+        return Ok(());
+    }
+    info.archived = false;
+    info.running = true;
+    start(d, info, false)?;
+    save(d.port, &d.chats.lock().unwrap());
     Ok(())
 }
 

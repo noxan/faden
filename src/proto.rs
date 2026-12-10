@@ -128,6 +128,10 @@ pub enum ClientMsg {
     Archive {
         chat: String,
     },
+    /// Start an archived chat's harness again, resuming its session.
+    Unarchive {
+        chat: String,
+    },
     /// Queue a message; turns run one at a time in order.
     Send {
         chat: String,
