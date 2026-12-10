@@ -145,6 +145,10 @@ impl Rpc {
 }
 
 /// Run a Codex session: one app-server, one thread, one turn per message from `inbox`.
+// ponytail: fixed for now; Faden's permission_mode is Claude-only until it maps onto these.
+const SANDBOX: &str = "workspace-write";
+const APPROVAL: &str = "on-request";
+
 pub async fn run(
     session: Option<String>,
     model: Option<String>,
@@ -176,13 +180,13 @@ pub async fn run(
         Some(id) => {
             rpc.call(
                 "thread/resume",
-                json!({"threadId": id, "model": model}),
+                json!({"threadId": id, "model": model, "sandbox": SANDBOX, "approvalPolicy": APPROVAL}),
                 emit,
             )
             .await?
         }
         None => {
-            rpc.call("thread/start", json!({"cwd": cwd, "model": model}), emit)
+            rpc.call("thread/start", json!({"cwd": cwd, "model": model, "sandbox": SANDBOX, "approvalPolicy": APPROVAL}), emit)
                 .await?
         }
     };

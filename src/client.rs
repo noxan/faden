@@ -60,6 +60,7 @@ pub async fn new(
     harness: Harness,
     session: Option<String>,
     model: Option<String>,
+    permission_mode: String,
     cwd: PathBuf,
 ) -> anyhow::Result<()> {
     // The daemon runs elsewhere, so a relative path must be resolved here.
@@ -71,6 +72,7 @@ pub async fn new(
         harness,
         session,
         model,
+        permission_mode,
         cwd,
     })
     .await?;

@@ -18,6 +18,7 @@ pub struct ChatInfo {
     /// The harness's own session/thread id; known once the harness reports it.
     pub session: Option<String>,
     pub model: Option<String>,
+    pub permission_mode: String,
     pub cwd: PathBuf,
     /// False once the harness process has exited.
     pub running: bool,
@@ -38,6 +39,7 @@ pub enum ClientMsg {
         harness: Harness,
         session: Option<String>,
         model: Option<String>,
+        permission_mode: String,
         cwd: PathBuf,
     },
     List,

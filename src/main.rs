@@ -31,6 +31,9 @@ enum Cmd {
         session: Option<String>,
         #[arg(long)]
         model: Option<String>,
+        /// Claude's --permission-mode (ignored for Codex).
+        #[arg(long, default_value = "auto")]
+        permission_mode: String,
         #[arg(long, default_value = ".")]
         cwd: PathBuf,
     },
@@ -57,8 +60,9 @@ async fn main() {
             harness,
             session,
             model,
+            permission_mode,
             cwd,
-        } => client::new(port, harness, session, model, cwd).await,
+        } => client::new(port, harness, session, model, permission_mode, cwd).await,
         Cmd::Ls => client::ls(port).await,
         Cmd::Send { chat, message } => match client::send(port, chat, message).await {
             Ok(true) => std::process::exit(1), // the turn failed; its error was printed
