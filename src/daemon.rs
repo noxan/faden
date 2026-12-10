@@ -1068,9 +1068,10 @@ fn restore(d: &Daemon) -> anyhow::Result<()> {
     for mut info in infos {
         info.busy = false; // a turn cut off by the restart is not running anymore
         let id = info.id.clone();
-        if info.session.is_none()
+        if !info.archived
+            && info.session.is_none()
             && load_queue(&queue_path(d.port, &id)).turns.is_empty()
-            && !load_log(&events_path(d.port, &id)).is_some_and(|l| busy(&l))
+            && load_log(&events_path(d.port, &id)).is_none_or(|l| l.is_empty())
         {
             continue; // never got a message: nothing to bring back
         }
