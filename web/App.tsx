@@ -17,9 +17,10 @@ function Nav() {
             <div
               className={isOpen(m, c.id) ? "on" : undefined}
               style={{ paddingLeft: `${16 + depth * 16}px` }}
+              title={c.cwd}
               onClick={() => open(m, c.id)}
             >
-              {`${depth ? "└ " : ""}${c.harness} · ${c.cwd.split("/").pop()} · ${c.id}${c.running ? "" : " (stopped)"}`}
+              {`${depth ? "└ " : ""}${c.name || c.cwd.split("/").pop()} · ${c.harness} · ${c.id}${c.running ? "" : " (stopped)"}`}
               {c.busy && <span className="busy" role="status" aria-label="working" title="working" />}
             </div>
             {m.list.filter((k) => k.parent === c.id).map((k) => row(k, depth + 1))}
@@ -126,13 +127,15 @@ function NewChat() {
   const [cwd, setCwd] = useState(localStorage.getItem("faden.cwd") ?? "");
   const [machine, setMachine] = useState(Math.min(+(localStorage.getItem("faden.machine") ?? 0), machines.length - 1));
   const [harness, setHarness] = useState(localStorage.getItem("faden.harness") ?? "claude");
+  const [name, setName] = useState("");
   const submit = (ev: FormEvent) => {
     ev.preventDefault();
     const dir = cwd.trim();
     localStorage.setItem("faden.cwd", dir);
     localStorage.setItem("faden.machine", String(machine));
     localStorage.setItem("faden.harness", harness);
-    send(machines[machine], { type: "create", harness, session: null, model: null, permission_mode: "auto", cwd: dir });
+    send(machines[machine], { type: "create", harness, name: name.trim(), session: null, model: null, permission_mode: "auto", cwd: dir });
+    setName("");
   };
   return (
     <form id="new" onSubmit={submit}>
@@ -143,6 +146,7 @@ function NewChat() {
         <option>claude</option>
         <option>codex</option>
       </select>
+      <input placeholder="name, e.g. fix-login" required value={name} onChange={(e) => setName(e.target.value)} />
       <input placeholder="/absolute/folder" required value={cwd} onChange={(e) => setCwd(e.target.value)} />
       <button>New chat</button>
     </form>
