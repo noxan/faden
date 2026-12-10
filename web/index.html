@@ -34,16 +34,21 @@
   };
 
   function showChats(chats) {
+    // Tree: each chat under the chat that spawned it.
     const nav = document.getElementById("chats");
-    for (const c of chats) {
+    const ids = new Set(chats.map((c) => c.id));
+    const row = (c, depth) => {
       const el = nav.appendChild(document.createElement("div"));
-      el.textContent = `${c.harness} · ${c.cwd.split("/").pop()} · ${c.id}${c.running ? "" : " (stopped)"}`;
+      el.style.paddingLeft = `${8 + depth * 16}px`;
+      el.textContent = `${depth ? "└ " : ""}${c.harness} · ${c.cwd.split("/").pop()} · ${c.id}${c.running ? "" : " (stopped)"}`;
       el.onclick = () => {
         nav.querySelectorAll(".on").forEach((e) => e.classList.remove("on"));
         el.classList.add("on");
         open(c.id);
       };
-    }
+      chats.filter((k) => k.parent === c.id).forEach((k) => row(k, depth + 1));
+    };
+    chats.filter((c) => !c.parent || !ids.has(c.parent)).forEach((c) => row(c, 0));
   }
 
   function open(chat) {

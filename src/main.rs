@@ -36,6 +36,9 @@ enum Cmd {
         permission_mode: String,
         #[arg(long, default_value = ".")]
         cwd: PathBuf,
+        /// Start as a sub-agent of this chat.
+        #[arg(long)]
+        parent: Option<String>,
     },
     /// List chats.
     Ls,
@@ -62,7 +65,8 @@ async fn main() {
             model,
             permission_mode,
             cwd,
-        } => client::new(port, harness, session, model, permission_mode, cwd).await,
+            parent,
+        } => client::new(port, harness, session, model, permission_mode, cwd, parent).await,
         Cmd::Ls => client::ls(port).await,
         Cmd::Send { chat, message } => match client::send(port, chat, message).await {
             Ok(true) => std::process::exit(1), // the turn failed; its error was printed

@@ -20,6 +20,8 @@ pub struct ChatInfo {
     pub model: Option<String>,
     pub permission_mode: String,
     pub cwd: PathBuf,
+    /// The chat that spawned this one; `None` for a top-level chat.
+    pub parent: Option<String>,
     /// False once the harness process has exited.
     pub running: bool,
 }
@@ -41,6 +43,9 @@ pub enum ClientMsg {
         model: Option<String>,
         permission_mode: String,
         cwd: PathBuf,
+        /// Start as a sub-agent of this chat (limits from settings apply).
+        #[serde(default)]
+        parent: Option<String>,
     },
     List,
     /// Stream a chat's events with `seq > after_seq`, then live. `None` = live only.

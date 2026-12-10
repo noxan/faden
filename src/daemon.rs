@@ -36,12 +36,43 @@ struct Chat {
 struct Daemon {
     chats: Arc<Mutex<HashMap<String, Chat>>>,
     token: Arc<String>,
+    settings: Arc<Settings>,
+}
+
+/// `~/.faden/settings.json`; every field optional.
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// Running sub-agents one chat may have at once.
+    pub max_subagents: usize,
+    /// Deepest level below a top-level chat (1 = children only, 2 = grandchildren too).
+    pub max_depth: usize,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            max_subagents: 10,
+            max_depth: 2,
+        }
+    }
+}
+
+fn load_settings() -> anyhow::Result<Settings> {
+    let path = std::env::home_dir()
+        .context("no home dir")?
+        .join(".faden/settings.json");
+    match std::fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str(&text).with_context(|| format!("bad {}", path.display())),
+        Err(_) => Ok(Settings::default()),
+    }
 }
 
 pub async fn serve(port: u16) -> anyhow::Result<()> {
     let daemon = Daemon {
         chats: Default::default(),
         token: Arc::new(load_or_create_token()?),
+        settings: Arc::new(load_settings()?),
     };
     let app = Router::new().route("/", get(upgrade)).with_state(daemon);
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
@@ -126,9 +157,13 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
             model,
             permission_mode,
             cwd,
-        } => Some(ServerMsg::Created {
-            chat: create(d, harness, session, model, permission_mode, cwd),
-        }),
+            parent,
+        } => Some(
+            match create(d, harness, session, model, permission_mode, cwd, parent) {
+                Ok(chat) => ServerMsg::Created { chat },
+                Err(message) => error(message),
+            },
+        ),
         ClientMsg::List => {
             let chats = d
                 .chats
@@ -225,7 +260,8 @@ fn create(
     model: Option<String>,
     permission_mode: String,
     cwd: PathBuf,
-) -> ChatInfo {
+    parent: Option<String>,
+) -> Result<ChatInfo, String> {
     let id = random_hex(4);
     let info = ChatInfo {
         id: id.clone(),
@@ -234,6 +270,7 @@ fn create(
         model: model.clone(),
         permission_mode: permission_mode.clone(),
         cwd: cwd.clone(),
+        parent: parent.clone(),
         running: true,
     };
     // A resumed chat starts with the session's past turns.
@@ -254,7 +291,16 @@ fn create(
         live,
         inbox,
     };
-    d.chats.lock().unwrap().insert(id.clone(), chat);
+    {
+        // Check and insert under one lock, so two spawns at once can't both pass the limit.
+        let mut chats = d.chats.lock().unwrap();
+        if let Some(p) = &parent {
+            let infos: HashMap<&str, &ChatInfo> =
+                chats.iter().map(|(k, c)| (k.as_str(), &c.info)).collect();
+            check_spawn(&infos, p, &d.settings)?;
+        }
+        chats.insert(id.clone(), chat);
+    }
 
     let d = d.clone();
     tokio::spawn(async move {
@@ -269,7 +315,34 @@ fn create(
         let error = res.err().map(|e| format!("{e:#}"));
         record(&d, &id, Event::Stopped { error });
     });
-    info
+    Ok(info)
+}
+
+/// May `parent` get another sub-agent? Pure, so the limits are easy to test.
+fn check_spawn(chats: &HashMap<&str, &ChatInfo>, parent: &str, s: &Settings) -> Result<(), String> {
+    let mut depth = 1; // the new chat's level below its top-level ancestor
+    let mut cur = chats.get(parent).ok_or(format!("no chat {parent}"))?;
+    while let Some(up) = &cur.parent {
+        depth += 1;
+        cur = chats.get(up.as_str()).ok_or(format!("no chat {up}"))?;
+    }
+    if depth > s.max_depth {
+        return Err(format!(
+            "sub-agent depth limit reached (max_depth {})",
+            s.max_depth
+        ));
+    }
+    let running = chats
+        .values()
+        .filter(|c| c.running && c.parent.as_deref() == Some(parent))
+        .count();
+    if running >= s.max_subagents {
+        return Err(format!(
+            "{parent} already runs {running} sub-agents (max_subagents {})",
+            s.max_subagents
+        ));
+    }
+    Ok(())
 }
 
 /// Append to the chat's log and fan out, under one lock so `seq` order matches log order.
@@ -323,6 +396,47 @@ pub fn random_hex(bytes: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn info(id: &str, parent: Option<&str>, running: bool) -> ChatInfo {
+        ChatInfo {
+            id: id.into(),
+            harness: Harness::Claude,
+            session: None,
+            model: None,
+            permission_mode: "auto".into(),
+            cwd: "/".into(),
+            parent: parent.map(Into::into),
+            running,
+        }
+    }
+
+    #[test]
+    fn spawn_limits() {
+        let s = Settings {
+            max_subagents: 2,
+            max_depth: 2,
+        };
+        let all = [
+            info("root", None, true),
+            info("a", Some("root"), true),
+            info("b", Some("root"), false), // stopped: doesn't count
+            info("a1", Some("a"), true),
+        ];
+        let chats: HashMap<&str, &ChatInfo> = all.iter().map(|c| (c.id.as_str(), c)).collect();
+        assert_eq!(check_spawn(&chats, "root", &s), Ok(())); // 1 running child
+        assert_eq!(check_spawn(&chats, "a", &s), Ok(())); // depth 2
+        assert!(check_spawn(&chats, "a1", &s).unwrap_err().contains("depth")); // depth 3
+        assert!(check_spawn(&chats, "nope", &s).is_err());
+        let full = Settings {
+            max_subagents: 1,
+            ..s
+        };
+        assert!(
+            check_spawn(&chats, "root", &full)
+                .unwrap_err()
+                .contains("max_subagents")
+        );
+    }
 
     #[test]
     fn only_local_origins_pass() {

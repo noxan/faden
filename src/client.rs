@@ -62,6 +62,7 @@ pub async fn new(
     model: Option<String>,
     permission_mode: String,
     cwd: PathBuf,
+    parent: Option<String>,
 ) -> anyhow::Result<()> {
     // The daemon runs elsewhere, so a relative path must be resolved here.
     let cwd = cwd
@@ -74,6 +75,7 @@ pub async fn new(
         model,
         permission_mode,
         cwd,
+        parent,
     })
     .await?;
     match conn.recv().await? {
