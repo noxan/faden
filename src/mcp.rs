@@ -108,7 +108,9 @@ async fn approve(d: &Daemon, chat: &str, args: &Value) -> Value {
 fn decision(allow: bool, input: Value) -> Value {
     match allow {
         true => json!({"behavior": "allow", "updatedInput": input}),
-        false => json!({"behavior": "deny", "message": "denied by the user in Faden"}),
+        false => {
+            json!({"behavior": "deny", "message": "denied in Faden (by the user, or unanswered for 10 minutes)"})
+        }
     }
 }
 
