@@ -166,6 +166,7 @@ pub async fn serve(port: u16, replace: bool, detached: bool) -> anyhow::Result<(
             .mode(0o700) // transcripts: only this user may read them
             .create(state_dir(port).join(sub))?;
     }
+    sweep(port); // after binding: no live daemon owns this port's harnesses
     restore(&daemon)?; // after binding: a second daemon must not start the same agents
     eprintln!("faden: listening on ws://127.0.0.1:{port}");
     axum::serve(listener, app).await?;
@@ -235,6 +236,21 @@ fn shutdown(d: Daemon) {
     std::thread::sleep(std::time::Duration::from_secs(1));
     eprintln!("faden: exiting for the new daemon");
     std::process::exit(0);
+}
+
+/// Stop harnesses a killed daemon left behind; they would work on beside the resumed ones.
+/// Claude's argv names its MCP config under this port's state dir. Codex needs none: it exits
+/// when stdin closes.
+fn sweep(port: u16) {
+    let pattern = format!(r"--mcp-config .*/\.faden/{port}/mcp/");
+    let found = std::process::Command::new("pkill")
+        .args(["-TERM", "-f", "--", &pattern])
+        .status()
+        .is_ok_and(|s| s.success());
+    if found {
+        eprintln!("faden: stopped harnesses left by the last daemon");
+        std::thread::sleep(Duration::from_secs(1)); // same grace as `shutdown`
+    }
 }
 
 #[derive(Deserialize)]
@@ -1778,6 +1794,24 @@ mod tests {
         );
         let suffix = Some("https://box.ts.net.evil.example");
         assert_eq!(ok(None, p, suffix), Err(StatusCode::FORBIDDEN));
+    }
+
+    #[test]
+    fn sweep_stops_only_this_ports_harnesses() {
+        let fake = |port: u16| {
+            let config = format!("/home/x/.faden/{port}/mcp/abc.json");
+            std::process::Command::new("sh")
+                .args(["-c", "read _", "claude", "--mcp-config", &config])
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .unwrap()
+        };
+        let (mut ours, mut other) = (fake(1), fake(2));
+        sweep(1);
+        assert!(!ours.wait().unwrap().success());
+        assert!(other.try_wait().unwrap().is_none());
+        other.kill().unwrap();
+        other.wait().unwrap();
     }
 
     #[test]
