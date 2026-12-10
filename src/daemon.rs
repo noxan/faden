@@ -482,7 +482,11 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
                     // osascript and `open` can take a moment; keep the connection loop free.
                     let out = out.clone();
                     tokio::task::spawn_blocking(move || {
-                        if let Err(e) = claude::reveal(&session, &i.cwd) {
+                        let res = match i.conductor {
+                            true => crate::conductor::reveal(),
+                            false => claude::reveal(&session, &i.cwd),
+                        };
+                        if let Err(e) = res {
                             let _ = out.send(error(format!("{e:#}")));
                         }
                     });
@@ -589,6 +593,7 @@ fn create(
         archived: false,
         auto_name,
         watch,
+        conductor: false,
         todos: vec![],
     };
     start(d, info, true)
@@ -1357,7 +1362,7 @@ fn take_over(d: &Daemon, chat: &str) -> Result<(), String> {
     }
     if info.running {
         return Err(format!(
-            "chat {chat} is still open in its terminal; close it there first"
+            "chat {chat} is still open in its terminal or Conductor; close it there first"
         ));
     }
     info.watch = false;
@@ -1498,9 +1503,13 @@ fn restore(d: &Daemon) -> anyhow::Result<()> {
 /// Mirror every Claude Code session open in a terminal here, read-only, while it stays open.
 async fn discover(d: Daemon) {
     loop {
-        let open = tokio::task::spawn_blocking(claude::terminals)
-            .await
-            .unwrap_or_default();
+        let open = tokio::task::spawn_blocking(|| {
+            let mut open = claude::terminals();
+            open.extend(crate::conductor::sessions());
+            open
+        })
+        .await
+        .unwrap_or_default();
         for t in &open {
             let known = {
                 let chats = d.chats.lock().unwrap();
@@ -1528,13 +1537,20 @@ async fn discover(d: Daemon) {
                     None,
                     true,
                 )
-                .map(|_| ()),
+                .map(|info| {
+                    let mut chats = d.chats.lock().unwrap();
+                    if let Some(c) = chats.get_mut(&info.id) {
+                        c.info.conductor = t.conductor;
+                    }
+                    save(d.port, &chats);
+                    let _ = d.changed.send(());
+                }),
             };
             if let Err(e) = res {
                 eprintln!("faden: cannot mirror session {}: {e}", t.session);
             }
         }
-        // Its terminal closed: stop following; the chat stays, readable.
+        // Its terminal closed, or Conductor closed or archived it: stop following; it stays readable.
         for c in d.chats.lock().unwrap().values_mut() {
             if c.info.watch
                 && c.info.running
@@ -1714,6 +1730,7 @@ mod tests {
             archived: false,
             auto_name: false,
             watch: false,
+            conductor: false,
             todos: vec![],
         }
     }

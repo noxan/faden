@@ -43,6 +43,9 @@ pub struct ChatInfo {
     /// Mirrors a Claude session run elsewhere (e.g. a terminal): read-only, takes no messages.
     #[serde(default)]
     pub watch: bool,
+    /// The mirrored session runs in Conductor, not a terminal.
+    #[serde(default)]
+    pub conductor: bool,
     /// The latest `Todos` event, here so clients need not load the log back to it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub todos: Vec<Todo>,

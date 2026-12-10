@@ -1,6 +1,7 @@
 mod claude;
 mod client;
 mod codex;
+mod conductor;
 mod daemon;
 mod event;
 mod mcp;
