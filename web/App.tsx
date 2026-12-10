@@ -1,95 +1,9 @@
-import { FormEvent, Fragment, memo, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
-import { createRoot } from "react-dom/client";
+import { FormEvent, Fragment, memo, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { marked } from "marked";
 import DOMPurify from "dompurify";
+import { type Ev, PAGE, getVersion, isOpen, machines, open, s, send, subscribe } from "./store";
 
-type Ev = { type: string; [k: string]: any };
-type Chat = { first: number | null; evs: Ev[] };
-type Machine = {
-  name: string; port: string; token: string;
-  ws: WebSocket | null; up: boolean; list: any[];
-  // chat id → { first: seq of evs[0], evs }; older pages load on demand
-  chats: Record<string, Chat>;
-};
-
-// One connection per machine's daemon; each daemon only knows its own chats.
-const params = new URLSearchParams(location.hash.slice(1));
-const spec = params.get("d") ?? `local:${params.get("port") ?? 7777}:${params.get("token")}`;
-const machines: Machine[] = spec.split(",").map((entry) => {
-  const [name, port, token] = entry.split(":");
-  return { name, port, token, ws: null, up: false, list: [], chats: {} };
-});
-const PAGE = 100;
-
-// Connection state is mutable and lives outside React; `bump` rerenders after each change.
-let bump = () => {};
-let current: { m: Machine; id: string } | null = null;
-let notes: { cls: string; text: string }[] = []; // error lines, dropped when the log is redrawn
-let keepFromBottom: number | null = null; // set when older events are prepended
-const isOpen = (m: Machine, id: string) => current?.m === m && current.id === id;
-
-function line(cls: string, text: string) {
-  notes.push({ cls, text });
-  bump();
-}
-
-function send(m: Machine, msg: object) {
-  if (m.ws?.readyState !== WebSocket.OPEN) return line("error", `${m.name} is offline`);
-  m.ws.send(JSON.stringify(msg));
-}
-
-function open(m: Machine, id: string) {
-  current = { m, id };
-  notes = [];
-  if (!m.chats[id]) {
-    m.chats[id] = { first: null, evs: [] };
-    send(m, { type: "subscribe", chat: id, after_seq: null, tail: PAGE }); // latest page, then live
-  }
-  bump();
-}
-
-// Reconnect forever: a restarted daemon brings its chats back under the same ids.
-function connect(m: Machine, alive: () => boolean) {
-  m.ws = new WebSocket(`ws://127.0.0.1:${m.port}/?token=${m.token}`);
-  m.ws.onopen = () => {
-    m.up = true;
-    m.chats = {}; // a new daemon numbers events anew
-    send(m, { type: "list" });
-    if (current?.m === m) open(m, current.id);
-    bump();
-  };
-  m.ws.onclose = () => {
-    m.up = false;
-    bump();
-    if (alive()) setTimeout(() => alive() && connect(m, alive), 1000);
-  };
-  m.ws.onmessage = ({ data }) => onMessage(m, JSON.parse(data));
-}
-
-function onMessage(m: Machine, msg: any) {
-  if (msg.type === "chats") m.list = msg.chats;
-  if (msg.type === "created") {
-    send(m, { type: "list" });
-    open(m, msg.chat.id);
-  }
-  if (msg.type === "error") line("error", `${m.name}: ${msg.message}`);
-  const c = m.chats[msg.chat];
-  if (msg.type === "event" && c) {
-    c.first ??= msg.seq;
-    if (msg.seq !== c.first! + c.evs.length) return; // duplicate
-    c.evs.push(msg.event);
-  }
-  if (msg.type === "history" && c) {
-    c.evs = msg.events.concat(c.evs);
-    c.first = msg.first_seq;
-    if (isOpen(m, msg.chat)) {
-      const log = document.getElementById("log")!;
-      keepFromBottom = log.scrollHeight - log.scrollTop;
-      notes = [];
-    }
-  }
-  bump();
-}
+// Only components here, so Fast Refresh swaps edits in place and keeps their state.
 
 // Sidebar: each machine, then its chats as a tree (each chat under the chat that spawned it).
 function Nav() {
@@ -139,25 +53,25 @@ const Event = memo(function Event({ e }: { e: Ev }) {
 
 function Log() {
   const ref = useRef<HTMLDivElement>(null);
-  const c = current && current.m.chats[current.id];
+  const c = s.current && s.current.m.chats[s.current.id];
   // Stay in place when older events were prepended, otherwise follow the newest line.
   useLayoutEffect(() => {
     const log = ref.current!;
-    log.scrollTop = keepFromBottom !== null ? log.scrollHeight - keepFromBottom : log.scrollHeight;
-    keepFromBottom = null;
+    log.scrollTop = s.keepFromBottom !== null ? log.scrollHeight - s.keepFromBottom : log.scrollHeight;
+    s.keepFromBottom = null;
   });
   return (
     <div id="log" ref={ref}>
       {c && c.first !== null && c.first > 1 && (
         <div
           id="more"
-          onClick={() => send(current!.m, { type: "history", chat: current!.id, before_seq: c.first, limit: PAGE })}
+          onClick={() => send(s.current!.m, { type: "history", chat: s.current!.id, before_seq: c.first, limit: PAGE })}
         >
           {`Load earlier (${c.first - 1} more)`}
         </div>
       )}
       {c?.evs.map((e, i) => <Event key={c.first! + i} e={e} />)}
-      {notes.map((n, i) => <div key={`n${i}`} className={n.cls}>{n.text}</div>)}
+      {s.notes.map((n, i) => <div key={`n${i}`} className={n.cls}>{n.text}</div>)}
     </div>
   );
 }
@@ -166,12 +80,14 @@ function Log() {
 // ponytail: one remembered folder for all machines; per machine when their paths differ.
 function NewChat() {
   const [cwd, setCwd] = useState(localStorage.getItem("faden.cwd") ?? "");
-  const [machine, setMachine] = useState(0);
-  const [harness, setHarness] = useState("claude");
+  const [machine, setMachine] = useState(Math.min(+(localStorage.getItem("faden.machine") ?? 0), machines.length - 1));
+  const [harness, setHarness] = useState(localStorage.getItem("faden.harness") ?? "claude");
   const submit = (ev: FormEvent) => {
     ev.preventDefault();
     const dir = cwd.trim();
     localStorage.setItem("faden.cwd", dir);
+    localStorage.setItem("faden.machine", String(machine));
+    localStorage.setItem("faden.harness", harness);
     send(machines[machine], { type: "create", harness, session: null, model: null, permission_mode: "auto", cwd: dir });
   };
   return (
@@ -190,11 +106,12 @@ function NewChat() {
 }
 
 function Compose() {
-  const [text, setText] = useState("");
+  const [text, setText] = useState(sessionStorage.getItem("faden.draft") ?? "");
+  sessionStorage.setItem("faden.draft", text); // a reload keeps the unsent message
   const submit = (ev: FormEvent) => {
     ev.preventDefault();
-    if (!current || !text) return;
-    send(current.m, { type: "send", chat: current.id, id: crypto.randomUUID(), text });
+    if (!s.current || !text) return;
+    send(s.current.m, { type: "send", chat: s.current.id, id: crypto.randomUUID(), text });
     setText("");
   };
   return (
@@ -204,17 +121,8 @@ function Compose() {
   );
 }
 
-function App() {
-  const [, rerender] = useReducer((n: number) => n + 1, 0);
-  bump = rerender;
-  useEffect(() => {
-    let live = true;
-    machines.forEach((m) => connect(m, () => live));
-    return () => {
-      live = false;
-      machines.forEach((m) => m.ws?.close());
-    };
-  }, []);
+export function App() {
+  useSyncExternalStore(subscribe, getVersion);
   const down = machines.filter((m) => !m.up).map((m) => m.name);
   document.title = down.length ? `Faden (reconnecting ${down.join(", ")}…)` : "Faden";
   return (
@@ -230,5 +138,3 @@ function App() {
     </>
   );
 }
-
-createRoot(document.getElementById("root")!).render(<App />);
