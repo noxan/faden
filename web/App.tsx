@@ -87,7 +87,10 @@ function Dot({ state }: { state: string }) {
 
 // The whole input, never cut off: the human must see what they allow.
 function Approval({ e, allowed, offline }: { e: Ev; allowed?: boolean; offline?: boolean }) {
-  const answer = (allow: boolean) => send(s.current!.m, { type: "approve", chat: s.current!.id, id: e.id, allow });
+  const answer = (allow: boolean, answers?: object) =>
+    send(s.current!.m, { type: "approve", chat: s.current!.id, id: e.id, allow, answers });
+  if (e.tool === "AskUserQuestion" && Array.isArray(e.input?.questions))
+    return <Ask e={e} allowed={allowed} offline={offline} answer={answer} />;
   return (
     <div className="approval">
       {`Agent wants to: ${e.tool} ${JSON.stringify(e.input, null, 2)}`}
@@ -98,6 +101,59 @@ function Approval({ e, allowed, offline }: { e: Ev; allowed?: boolean; offline?:
             <button disabled={offline} onClick={() => answer(false)}>Deny</button>
           </>
         ) : allowed ? "✓ Allowed" : "✗ Denied"}
+      </div>
+    </div>
+  );
+}
+
+type Question = { question: string; header?: string; multiSelect?: boolean; options: { label: string; description?: string }[] };
+
+// The agent's questions as option buttons; the picks go back as the tool's answers.
+function Ask({ e, allowed, offline, answer }: {
+  e: Ev; allowed?: boolean; offline?: boolean; answer: (allow: boolean, answers?: object) => void;
+}) {
+  const qs: Question[] = e.input.questions;
+  const [picks, setPicks] = useState<Record<string, string[]>>({});
+  const pick = (q: Question, label: string) => {
+    const cur = picks[q.question] ?? [];
+    const next = !q.multiSelect ? [label] : cur.includes(label) ? cur.filter((l) => l !== label) : [...cur, label];
+    setPicks({ ...picks, [q.question]: next });
+  };
+  const done = qs.every((q) => picks[q.question]?.length);
+  const open = allowed === undefined;
+  return (
+    <div className="approval ask">
+      {qs.map((q) => (
+        <div key={q.question} className="q">
+          {q.header && <span className="chip">{q.header}</span>}
+          <div>{q.question}</div>
+          {q.options.map((o) => (
+            <button
+              key={o.label}
+              className={picks[q.question]?.includes(o.label) ? "on" : ""}
+              aria-pressed={!!picks[q.question]?.includes(o.label)}
+              disabled={offline || !open}
+              title={o.description}
+              onClick={() => pick(q, o.label)}
+            >
+              {o.label}
+            </button>
+          ))}
+          {q.options.map((o) => o.description && <div key={o.label} className="opt"><b>{o.label}</b>{`: ${o.description}`}</div>)}
+        </div>
+      ))}
+      <div>
+        {open ? (
+          <>
+            <button
+              disabled={offline || !done}
+              onClick={() => answer(true, Object.fromEntries(qs.map((q) => [q.question, picks[q.question].join(", ")])))}
+            >
+              Answer
+            </button>
+            <button disabled={offline} onClick={() => answer(false)}>Skip</button>
+          </>
+        ) : allowed ? "✓ Answered" : "✗ Skipped"}
       </div>
     </div>
   );
