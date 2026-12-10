@@ -107,11 +107,26 @@ function ChatLink({ id, name, status }: { id: string; name?: string; status?: bo
   );
 }
 
+// A sub-agent's report: one line until clicked, so the human's own conversation stays in front.
+// One that needs the human starts open and marked.
+function Report({ e, pending }: { e: Ev; pending?: boolean }) {
+  return (
+    <details className={`report${e.attention ? " attention" : ""}${pending ? " pending" : ""}`} open={!!e.attention}>
+      <summary>
+        ↳ <ChatLink id={e.from} />
+        {e.attention && <b> · needs you</b>}
+        <span className="first">{`: ${e.text.trim().split("\n")[0]}`}</span>
+      </summary>
+      {e.text}
+    </details>
+  );
+}
+
 // memo: events never change, so markdown is parsed and sanitized once per event, not per rerender.
 const Event = memo(function Event({ e, allowed, offline }: { e: Ev; allowed?: boolean; offline?: boolean }) {
   switch (e.type) {
     case "approval_requested": return <Approval e={e} allowed={allowed} offline={offline} />;
-    case "user": return <div className="user">{e.text}</div>;
+    case "user": return e.from ? <Report e={e} /> : <div className="user">{e.text}</div>;
     // Agent output is untrusted: markdown only through DOMPurify, everything else as plain text.
     case "text":
       return <div className="md" dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(marked.parse(e.text) as string) }} />;
@@ -124,7 +139,7 @@ const Event = memo(function Event({ e, allowed, offline }: { e: Ev; allowed?: bo
           <div className="task">{e.task.trim().split("\n")[0]}</div>
         </div>
       );
-    case "agent_note": return <div className="tool">↳ sub-agent <ChatLink id={e.from} />{`: ${e.text}`}</div>;
+    case "agent_note": return <Report e={e} />;
     case "error": return <div className="error">{e.message}</div>;
     case "turn_completed": return <div className="end" />;
     case "stopped": return <div className="error">{`stopped${e.error ? ": " + e.error : ""}`}</div>;
@@ -174,7 +189,9 @@ function Log() {
         group(c.evs, c.first!).map((it) =>
           it.tools ? <Tools key={it.key} evs={it.evs} /> : <Event key={it.key} e={it.evs[0]} allowed={outcomes.get(it.evs[0].id)} offline={!s.current!.m.up} />,
         )}
-      {pending.map((e) => <div key={e.id} className="user pending" title="queued">{e.text}</div>)}
+      {pending.map((e) =>
+        e.from ? <Report key={e.id} e={e} pending /> : <div key={e.id} className="user pending" title="queued">{e.text}</div>,
+      )}
       {s.notes.map((n, i) => <div key={`n${i}`} className={n.cls}>{n.text}</div>)}
     </div>
   );
