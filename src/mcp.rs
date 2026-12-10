@@ -1,7 +1,8 @@
 //! Faden's tools for agents, as a minimal MCP server (JSON-RPC over HTTP POST, JSON replies).
-//! Every chat's harness is started with `http://127.0.0.1:<port>/mcp/<chat>?token=…`.
+//! Every chat's harness is started with `http://127.0.0.1:<port>/mcp/<chat>?token=…`, where the
+//! token is that chat's own: it acts as that chat only, and never opens the human's WebSocket API.
 
-use crate::daemon::{Daemon, notify_parent, request_approval, spawn_subagent};
+use crate::daemon::{Daemon, chat_token_ok, notify_parent, request_approval, spawn_subagent};
 use crate::proto::Harness;
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -21,9 +22,7 @@ pub async fn handle(
     Query(auth): Query<Auth>,
     Json(req): Json<Value>,
 ) -> Response {
-    // ponytail: one daemon-wide token, so an agent could act as another chat; per-chat tokens
-    // when untrusted agents share a daemon (an agent can read ~/.faden/token anyway).
-    if auth.token != *d.token {
+    if !chat_token_ok(&d, &chat, &auth.token) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let Some(id) = req.get("id").cloned() else {

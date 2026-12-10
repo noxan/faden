@@ -54,6 +54,8 @@ struct Chat {
     queue: Queue,
     /// Approvals waiting for a human, by approval id.
     approvals: HashMap<String, oneshot::Sender<bool>>,
+    /// The harness's MCP credential: this chat's tools only, never the human token.
+    token: String,
 }
 
 #[derive(Clone)]
@@ -169,7 +171,7 @@ async fn upgrade(
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Result<Response, StatusCode> {
-    if auth.token != *d.token {
+    if !same(&auth.token, &d.token) {
         return Err(StatusCode::UNAUTHORIZED);
     }
     if let Some(origin) = headers.get("origin")
@@ -508,7 +510,9 @@ fn start(d: &Daemon, info: ChatInfo, check: bool) -> Result<ChatInfo, String> {
         inbox,
         queue,
         approvals: HashMap::new(),
+        token: random_hex(16), // new per start: the old harness died with the old daemon
     };
+    let token = chat.token.clone();
     {
         // Check and insert under one lock, so two spawns at once can't both pass the limit.
         let mut chats = d.chats.lock().unwrap();
@@ -527,7 +531,7 @@ fn start(d: &Daemon, info: ChatInfo, check: bool) -> Result<ChatInfo, String> {
         return Ok(info); // listed and readable, but no harness: inbox_rx drops here
     }
 
-    let mcp = format!("http://127.0.0.1:{}/mcp/{id}?token={}", d.port, d.token);
+    let mcp = format!("http://127.0.0.1:{}/mcp/{id}?token={token}", d.port);
     let d = d.clone();
     tokio::spawn(async move {
         // Owns its handles: a borrowing async closure would make this task non-`Send`.
@@ -748,6 +752,12 @@ fn worktree(cwd: &Path, name: &str, branch: &str) -> Result<PathBuf, String> {
     let p = path.to_str().ok_or("non-utf8 path")?;
     git(&top, &["worktree", "add", "-b", branch, p, "HEAD"])?;
     Ok(path)
+}
+
+/// Does `token` open `chat`'s MCP tools? Only that chat's own token does.
+pub fn chat_token_ok(d: &Daemon, chat: &str, token: &str) -> bool {
+    let chats = d.chats.lock().unwrap();
+    chats.get(chat).is_some_and(|c| same(token, &c.token))
 }
 
 /// The `notify_parent` tool: `wake` starts a parent turn, else a note in the parent chat.
@@ -1256,6 +1266,15 @@ fn ship_name(chats: &HashMap<String, Chat>) -> String {
     pool[i % pool.len()].to_string()
 }
 
+/// Token comparison in time independent of where the strings differ.
+pub fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len()
+        && a.bytes()
+            .zip(b.bytes())
+            .fold(0, |acc, (x, y)| acc | (x ^ y))
+            == 0
+}
+
 pub fn random_hex(bytes: usize) -> String {
     let mut buf = vec![0u8; bytes];
     std::fs::File::open("/dev/urandom")
@@ -1329,6 +1348,7 @@ mod tests {
                 inbox: mpsc::channel(1).0,
                 queue: Queue::default(),
                 approvals: HashMap::new(),
+                token: String::new(),
             }
         };
         let mut chats: HashMap<String, Chat> = SHIP_NAMES[1..]
@@ -1357,6 +1377,7 @@ mod tests {
             inbox: mpsc::channel(1).0,
             queue: Queue::default(),
             approvals: HashMap::new(),
+            token: String::new(),
         };
         d.chats.lock().unwrap().insert("a".into(), chat);
         let human = async {
@@ -1477,6 +1498,14 @@ mod tests {
         let s = Settings::default();
         assert!(check_spawn(&chats, "x", Harness::Claude, &s).is_err());
         assert_eq!(check_spawn(&chats, "x", Harness::Codex, &s), Ok(()));
+    }
+
+    #[test]
+    fn token_compare() {
+        assert!(same("abc", "abc"));
+        assert!(!same("abc", "abd"));
+        assert!(!same("abc", "ab"));
+        assert!(!same("", "a"));
     }
 
     #[test]
