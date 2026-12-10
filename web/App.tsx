@@ -470,7 +470,9 @@ function Log() {
         group(c.evs, c.first!).map((it) =>
           it.tools ? <Tools key={it.key} evs={it.evs} /> : <Event key={it.key} e={it.evs[0]} allowed={outcomes.get(it.evs[0].id)} offline={!s.current!.m.up} />,
         )}
-      {busy && <Working evs={c!.evs} />}
+      {busy && !c!.evs.some((e) => e.type === "approval_requested" && e.tool === "AskUserQuestion" && !outcomes.has(e.id)) && (
+        <Working evs={c!.evs} />
+      )}
       {[...queued.values()].map((e) => {
         if (e.from) return <Report key={e.id} e={e} pending />;
         const { m, id: chat } = s.current!;
