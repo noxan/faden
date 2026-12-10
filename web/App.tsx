@@ -192,23 +192,29 @@ function Log() {
   );
 }
 
+// Machines have different paths, so each remembers its own folder.
+const cwdKey = (i: number) => `faden.cwd.${machines[i].name}`;
+const savedCwd = (i: number) => localStorage.getItem(cwdKey(i)) ?? "";
+
 // New chat: harness + absolute folder (the daemon checks it); the folder is remembered.
-// ponytail: one remembered folder for all machines; per machine when their paths differ.
 function NewChat() {
-  const [cwd, setCwd] = useState(localStorage.getItem("faden.cwd") ?? "");
   const [machine, setMachine] = useState(Math.min(+(localStorage.getItem("faden.machine") ?? 0), machines.length - 1));
+  const [cwd, setCwd] = useState(() => savedCwd(machine));
   const [harness, setHarness] = useState(localStorage.getItem("faden.harness") ?? "claude");
   const submit = (ev: FormEvent) => {
     ev.preventDefault();
     const dir = cwd.trim();
-    localStorage.setItem("faden.cwd", dir);
+    localStorage.setItem(cwdKey(machine), dir);
     localStorage.setItem("faden.machine", String(machine));
     localStorage.setItem("faden.harness", harness);
     send(machines[machine], { type: "create", harness, session: null, model: null, permission_mode: "auto", cwd: dir });
   };
   return (
     <form id="new" onSubmit={submit}>
-      <select id="machine" value={machine} onChange={(e) => setMachine(+e.target.value)}>
+      <select id="machine" value={machine} onChange={(e) => {
+        setMachine(+e.target.value);
+        setCwd(savedCwd(+e.target.value));
+      }}>
         {machines.map((m, i) => <option key={m.name} value={i}>{m.name}</option>)}
       </select>
       <select id="harness" value={harness} onChange={(e) => setHarness(e.target.value)}>
