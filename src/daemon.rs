@@ -24,7 +24,8 @@ pub const PORT: u16 = 7777;
 struct Chat {
     info: ChatInfo,
     /// Every event, in order; an event's `seq` is its index + 1.
-    // ponytail: in memory, lost when the daemon restarts; persist under ~/.faden with chat restore.
+    // ponytail: in memory; after a restart a Claude chat reloads it from its transcript, a Codex
+    // chat starts empty. Persist the log itself if that matters.
     log: Vec<Event>,
     /// Live fan-out to subscribers, as `(seq, event)`.
     live: broadcast::Sender<(u64, Event)>,
@@ -81,12 +82,13 @@ pub async fn serve(port: u16) -> anyhow::Result<()> {
     let app = Router::new()
         .route("/", get(upgrade))
         .route("/mcp/{chat}", post(crate::mcp::handle))
-        .with_state(daemon);
+        .with_state(daemon.clone());
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
         .await
         .with_context(|| {
             format!("cannot listen on 127.0.0.1:{port}: is another daemon running?")
         })?;
+    restore(&daemon)?; // after binding: a second daemon must not start the same agents
     eprintln!("faden: listening on ws://127.0.0.1:{port}");
     axum::serve(listener, app).await?;
     Ok(())
@@ -283,19 +285,36 @@ fn create(
 ) -> Result<ChatInfo, String> {
     // Clients may be browsers that can't resolve paths: insist on an existing absolute folder.
     if !cwd.is_absolute() || !cwd.is_dir() {
-        return Err(format!("no such folder {} (use an absolute path)", cwd.display()));
+        return Err(format!(
+            "no such folder {} (use an absolute path)",
+            cwd.display()
+        ));
     }
-    let id = random_hex(4);
     let info = ChatInfo {
-        id: id.clone(),
+        id: random_hex(4),
         harness,
-        session: session.clone(),
-        model: model.clone(),
-        permission_mode: permission_mode.clone(),
-        cwd: cwd.clone(),
-        parent: parent.clone(),
+        session,
+        model,
+        permission_mode,
+        cwd,
+        parent,
         running: true,
     };
+    start(d, info, true)
+}
+
+/// Start a chat's harness. `check` applies the sub-agent limits (skipped when restoring).
+fn start(d: &Daemon, info: ChatInfo, check: bool) -> Result<ChatInfo, String> {
+    let ChatInfo {
+        id,
+        harness,
+        session,
+        model,
+        permission_mode,
+        cwd,
+        parent,
+        ..
+    } = info.clone();
     // A resumed chat starts with the session's past turns.
     // ponytail: Claude only; Codex rollouts (~/.codex/sessions) are not imported yet.
     let log = match (harness, &session) {
@@ -318,12 +337,13 @@ fn create(
     {
         // Check and insert under one lock, so two spawns at once can't both pass the limit.
         let mut chats = d.chats.lock().unwrap();
-        if let Some(p) = &parent {
+        if let (Some(p), true) = (&parent, check) {
             let infos: HashMap<&str, &ChatInfo> =
                 chats.iter().map(|(k, c)| (k.as_str(), &c.info)).collect();
             check_spawn(&infos, p, &d.settings)?;
         }
         chats.insert(id.clone(), chat);
+        save(d.port, &chats);
     }
 
     let mcp = format!("http://127.0.0.1:{}/mcp/{id}?token={}", d.port, d.token);
@@ -501,12 +521,55 @@ fn record(d: &Daemon, chat: &str, event: Event) {
         .get_mut(chat)
         .expect("chat exists while its runner does");
     match &event {
-        Event::SessionStarted { session_id } => c.info.session = Some(session_id.clone()),
         Event::Stopped { .. } => c.info.running = false,
+        Event::SessionStarted { session_id } if c.info.session.as_ref() != Some(session_id) => {
+            c.info.session = Some(session_id.clone());
+            let seq = c.log.len() as u64 + 1;
+            c.log.push(event.clone());
+            let _ = c.live.send((seq, event));
+            save(d.port, &chats);
+            return;
+        }
         _ => {}
     }
     c.log.push(event.clone());
     let _ = c.live.send((c.log.len() as u64, event)); // Err = nobody subscribed
+}
+
+/// One list per port, so a test daemon never touches the real one.
+fn chats_path(port: u16) -> PathBuf {
+    let home = std::env::home_dir().expect("home dir");
+    home.join(format!(".faden/chats-{port}.json"))
+}
+
+/// Write the chat list, so the next daemon can bring every chat back.
+fn save(port: u16, chats: &HashMap<String, Chat>) {
+    let infos: Vec<&ChatInfo> = chats.values().map(|c| &c.info).collect();
+    let json = serde_json::to_string_pretty(&infos).expect("serialize chats");
+    let path = chats_path(port);
+    let tmp = path.with_extension("json.tmp");
+    // Write then rename, so a crash mid-write never leaves a truncated file.
+    if let Err(e) = std::fs::write(&tmp, json).and_then(|_| std::fs::rename(&tmp, &path)) {
+        eprintln!("faden: cannot save {}: {e}", path.display());
+    }
+}
+
+/// Resume every saved chat that has a harness session, under its old id.
+// ponytail: chats are never removed from the list; add archive/delete when it grows.
+fn restore(d: &Daemon) -> anyhow::Result<()> {
+    let text = match std::fs::read_to_string(chats_path(d.port)) {
+        Ok(t) => t,
+        Err(_) => return Ok(()), // first start
+    };
+    let infos: Vec<ChatInfo> = serde_json::from_str(&text).context("bad saved chat list")?;
+    for mut info in infos.into_iter().filter(|i| i.session.is_some()) {
+        info.running = true;
+        let id = info.id.clone();
+        if let Err(e) = start(d, info, false) {
+            eprintln!("faden: chat {id} not restored: {e}");
+        }
+    }
+    Ok(())
 }
 
 fn error(message: String) -> ServerMsg {
