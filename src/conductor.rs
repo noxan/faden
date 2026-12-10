@@ -2,6 +2,7 @@
 
 use crate::claude::{Terminal, check_session_id};
 use serde_json::Value;
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 /// What Conductor's sidebar shows: Claude sessions not closed or hidden, in workspaces not
@@ -16,7 +17,8 @@ const QUERY: &str = "select s.claude_session_id as session, w.workspace_path as 
     s.status in ('needs_user_permission', 'needs_user_input', 'needs_plan_response')
         or coalesce(json_array_length(json_extract(st.live_state, '$.activeQuestions')), 0) > 0
         or json_extract(st.live_state, '$.activeUserInteraction') is not null
-        or json_extract(st.live_state, '$.proposedPlan') is not null as waiting
+        or json_extract(st.live_state, '$.proposedPlan') is not null as waiting,
+    coalesce(w.manual_status, w.derived_status) in ('done', 'canceled') as done
     from sessions s join workspaces w on s.workspace_id = w.id
     left join session_state st on st.session_id = s.id
     where w.state = 'ready' and s.agent_type = 'claude' and s.claude_session_id is not null
@@ -54,10 +56,12 @@ pub fn sessions() -> Vec<Terminal> {
     }
 }
 
-/// `sqlite3 -json` rows; it prints nothing at all for no rows.
+/// `sqlite3 -json` rows; it prints nothing at all for no rows. Like the agent tree, a session in a
+/// done or canceled workspace is left out unless it, or a session below it, is active.
 fn parse(json: &str) -> Vec<Terminal> {
     let rows: Vec<Value> = serde_json::from_str(json).unwrap_or_default();
-    rows.iter()
+    let all: Vec<(Terminal, bool)> = rows
+        .iter()
         .filter_map(|r| {
             let session = r["session"].as_str()?;
             // Ids end up in file names; the database is another app's to write.
@@ -75,7 +79,31 @@ fn parse(json: &str) -> Vec<Terminal> {
                 busy: r["busy"] == 1,
                 waiting: r["waiting"] == 1,
             })
+            .map(|t| (t, r["done"] == 1))
         })
+        .collect();
+    let mut keep: HashSet<String> = all
+        .iter()
+        .filter(|(t, done)| !done || t.busy || t.waiting)
+        .map(|(t, _)| t.session.clone())
+        .collect();
+    // Each pass keeps the parents of what is kept, until no ancestor is left to add.
+    loop {
+        let before = keep.len();
+        for (t, _) in &all {
+            if keep.contains(&t.session)
+                && let Some(p) = &t.parent
+            {
+                keep.insert(p.clone());
+            }
+        }
+        if keep.len() == before {
+            break;
+        }
+    }
+    all.into_iter()
+        .map(|(t, _)| t)
+        .filter(|t| keep.contains(&t.session))
         .collect()
 }
 
@@ -108,5 +136,16 @@ mod tests {
         );
         assert!(s[0].conductor && s[0].busy && !s[0].waiting);
         assert_eq!(s[0].parent.as_deref(), Some("p-1"));
+    }
+
+    #[test]
+    fn done_shows_only_while_it_or_one_below_is_active() {
+        let rows = r#"[{"session":"top","cwd":"/a","done":1},
+            {"session":"mid","cwd":"/b","parent":"top","done":1},
+            {"session":"live","cwd":"/c","parent":"mid","done":1,"busy":1},
+            {"session":"idle","cwd":"/d","done":1},
+            {"session":"open","cwd":"/e","done":0}]"#;
+        let kept: Vec<String> = parse(rows).into_iter().map(|t| t.session).collect();
+        assert_eq!(kept, ["top", "mid", "live", "open"]);
     }
 }
