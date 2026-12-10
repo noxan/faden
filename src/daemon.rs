@@ -887,10 +887,8 @@ fn state_dir(port: u16) -> PathBuf {
 fn archive(d: &Daemon, chat: &str) -> Result<(), String> {
     let mut chats = d.chats.lock().unwrap();
     let c = chats.get_mut(chat).ok_or(format!("no chat {chat}"))?;
-    if c.info.busy {
-        return Err(format!(
-            "chat {chat} is working; archive it once its turn ends"
-        ));
+    if c.info.busy || !c.queue.turns.is_empty() {
+        return Err(format!("chat {chat} is working; wait until it is idle"));
     }
     c.info.archived = true;
     c.inbox = mpsc::channel(1).0;
