@@ -81,7 +81,7 @@ function Nav() {
                   }])}
                   {workspaces.map(({ w, roots }) => (
                     <Fragment key={w.id}>
-                      {head("workspace", w.branch && w.branch !== w.name ? `${w.name} · ${w.branch}` : w.name, w.path, [
+                      {head("workspace", w.name, w.branch ? `${w.branch}\n${w.path}` : w.path, [
                         `New chat in ${w.name}`,
                         () => send(m, { type: "create", harness: harness(), session: null, model: null, permission_mode: "auto", workspace: w.id }),
                       ])}
