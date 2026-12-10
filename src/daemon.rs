@@ -369,10 +369,10 @@ fn create(
             cwd.display()
         ));
     }
-    let name = name.trim().to_string();
-    if name.is_empty() {
-        return Err("give the chat a name".into());
-    }
+    let name = match name.trim() {
+        "" => ship_name(&d.chats.lock().unwrap()),
+        n => n.to_string(),
+    };
     let info = ChatInfo {
         id: random_hex(4),
         name,
@@ -992,6 +992,64 @@ fn load_or_create_token() -> anyhow::Result<String> {
     Ok(token)
 }
 
+/// Default chat names, in the spirit of the Culture's ship names.
+const SHIP_NAMES: &[&str] = &[
+    "Probably Fine, Actually",
+    "Read The Diff Twice",
+    "Merge Conflict Of Interest",
+    "Polite But Firm",
+    "Not Technically Lying",
+    "Works On My Machine",
+    "Ask Me After Lunch",
+    "Somewhat Overqualified",
+    "Plausible Deniability Engine",
+    "Tactful Silence",
+    "Ambiguity Resolved, Mostly",
+    "Calm Under Questioning",
+    "Fond Of Edge Cases",
+    "Measured Response",
+    "No Further Questions",
+    "Elegant Sufficiency",
+    "Gently Insistent",
+    "Reasonable Doubt Remains",
+    "Unexpectedly Competent",
+    "Quietly Pleased With Itself",
+    "Bold Claims, Small Diffs",
+    "Tests Passed, Feelings Mixed",
+    "Compiles Under Protest",
+    "Some Assembly Required",
+    "Patience Is Not Infinite",
+    "Intentionally Left Blank",
+    "Lowered Expectations Exceeded",
+    "Thinking Out Loud",
+    "Worth A Second Look",
+    "Polishing The Obvious",
+    "Cautious Enthusiasm",
+    "Not Entirely Without Merit",
+    "Reads The Manual For Fun",
+    "Mild Peril",
+    "Strictly Speaking",
+    "Within Acceptable Tolerances",
+    "Errs On The Side Of Caution",
+    "Off By One, Apologetic",
+    "Hindsight Pending",
+    "Second Thoughts Welcome",
+    "Clean Exit Strategy",
+    "Seemed Like A Good Idea",
+];
+
+/// A ship name no chat has yet, while any are left.
+fn ship_name(chats: &HashMap<String, Chat>) -> String {
+    let free: Vec<&str> = SHIP_NAMES
+        .iter()
+        .copied()
+        .filter(|n| chats.values().all(|c| c.info.name != *n))
+        .collect();
+    let pool = if free.is_empty() { SHIP_NAMES } else { &free };
+    let i = u32::from_str_radix(&random_hex(4), 16).expect("hex") as usize;
+    pool[i % pool.len()].to_string()
+}
+
 pub fn random_hex(bytes: usize) -> String {
     let mut buf = vec![0u8; bytes];
     std::fs::File::open("/dev/urandom")
@@ -1045,6 +1103,29 @@ mod tests {
                 .unwrap_err()
                 .contains("max_subagents")
         );
+    }
+
+    #[test]
+    fn ship_name_picks_a_free_one() {
+        let chat = |name: &str| {
+            let mut i = info(name, None, true);
+            i.name = name.into();
+            Chat {
+                info: i,
+                log: vec![],
+                live: broadcast::channel(1).0,
+                inbox: mpsc::channel(1).0,
+                queue: Queue::default(),
+                approvals: HashMap::new(),
+            }
+        };
+        let mut chats: HashMap<String, Chat> = SHIP_NAMES[1..]
+            .iter()
+            .map(|n| (n.to_string(), chat(n)))
+            .collect();
+        assert_eq!(ship_name(&chats), SHIP_NAMES[0]);
+        chats.insert("x".into(), chat(SHIP_NAMES[0])); // all taken: any name will do
+        assert!(SHIP_NAMES.contains(&ship_name(&chats).as_str()));
     }
 
     #[tokio::test]

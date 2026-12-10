@@ -31,8 +31,8 @@ enum Cmd {
     /// Start a chat (one harness process) and print its id.
     New {
         harness: Harness,
-        /// What humans call the chat, e.g. fix-login.
-        name: String,
+        /// What humans call the chat, e.g. fix-login; the daemon picks one if left out.
+        name: Option<String>,
         /// Resume this harness session instead of starting a new one.
         #[arg(long)]
         session: Option<String>,
@@ -78,7 +78,7 @@ async fn main() {
             client::new(
                 port,
                 harness,
-                name,
+                name.unwrap_or_default(),
                 session,
                 model,
                 permission_mode,

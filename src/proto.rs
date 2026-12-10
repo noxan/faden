@@ -45,6 +45,8 @@ pub enum ClientMsg {
     /// Start a harness process; resume `session` if given.
     Create {
         harness: Harness,
+        /// Empty = the daemon picks one.
+        #[serde(default)]
         name: String,
         session: Option<String>,
         model: Option<String>,
