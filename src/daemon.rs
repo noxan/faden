@@ -101,6 +101,9 @@ fn load_settings() -> anyhow::Result<Settings> {
 }
 
 pub async fn serve(port: u16, replace: bool) -> anyhow::Result<()> {
+    if replace && std::env::var_os("FADEN_DETACHED").is_none() {
+        return detach(port);
+    }
     let daemon = Daemon {
         chats: Default::default(),
         token: Arc::new(load_or_create_token()?),
@@ -124,6 +127,34 @@ pub async fn serve(port: u16, replace: bool) -> anyhow::Result<()> {
     restore(&daemon)?; // after binding: a second daemon must not start the same agents
     eprintln!("faden: listening on ws://127.0.0.1:{port}");
     axum::serve(listener, app).await?;
+    Ok(())
+}
+
+/// Rerun `serve --replace` in its own process group, logging to a file, and return. Once we
+/// exit it is orphaned, so stopping the caller (often a harness of the daemon being replaced)
+/// cannot take it down.
+fn detach(port: u16) -> anyhow::Result<()> {
+    use std::os::unix::process::CommandExt;
+    let dir = state_dir(port);
+    std::fs::create_dir_all(&dir)?;
+    let log_path = dir.join("daemon.log");
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)?;
+    let child = std::process::Command::new(std::env::current_exe()?)
+        .args(std::env::args_os().skip(1))
+        .env("FADEN_DETACHED", "1")
+        .process_group(0)
+        .stdin(std::process::Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log)
+        .spawn()?;
+    eprintln!(
+        "faden: replacing in the background (pid {}), log: {}",
+        child.id(),
+        log_path.display()
+    );
     Ok(())
 }
 
