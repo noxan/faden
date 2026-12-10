@@ -35,7 +35,7 @@ function Nav() {
                 onClick={() => open(m, c.id)}
               >
                 {depth > 0 && <span className="branch">└</span>}
-                <Dot state={c.archived || !c.running ? "stopped" : c.waiting ? "waiting" : c.busy ? "working" : "idle"} />
+                <Dot state={c.archived || !c.running ? "stopped" : c.waiting ? "waiting" : c.busy ? "working" : "idle"} external={c.watch} />
                 <span className="label" title={`${c.name}\n${c.cwd}`}>
                   {`${c.name || c.cwd.split("/").pop()} · ${c.harness} · ${c.id}${c.archived ? " (archived)" : c.running ? "" : " (stopped)"}${c.watch ? " (read-only)" : ""}`}
                 </span>
@@ -112,8 +112,10 @@ const ICONS: Record<string, string> = {
 };
 const Icon = ({ s }: { s: string }) => <span className="icon" aria-hidden>{ICONS[s] ?? "·"}</span>;
 
-function Dot({ state }: { state: string }) {
-  return <span className={`dot ${state}`} role="img" aria-label={state} title={state} />;
+// A dashed ring marks a session run elsewhere (a terminal), mirrored read-only.
+function Dot({ state, external }: { state: string; external?: boolean }) {
+  const label = external ? `${state}, external` : state;
+  return <span className={`dot ${state}${external ? " external" : ""}`} role="img" aria-label={label} title={label} />;
 }
 
 // The whole input, never cut off: the human must see what they allow.
