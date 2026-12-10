@@ -8,7 +8,8 @@ const HIDDEN = new Set(["queued", "session_started", "approval_resolved"]);
 export function group(evs: Ev[], first: number) {
   const items: { key: number; evs: Ev[]; tools: boolean }[] = [];
   evs.forEach((e, i) => {
-    const last = items.at(-1);
+    // A result joins its run even if a card landed in between (a spawn records one mid-call).
+    const last = e.type === "tool_finished" ? items.findLast((it) => it.tools) : items.at(-1);
     if (TOOL.has(e.type) && last?.tools) last.evs.push(e);
     else if (!HIDDEN.has(e.type)) items.push({ key: first + i, evs: [e], tools: TOOL.has(e.type) });
   });
