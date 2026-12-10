@@ -77,6 +77,10 @@ pub enum ClientMsg {
     },
     /// Stop every harness and exit at once; the next daemon resumes the chats.
     Shutdown,
+    /// Stop an idle chat's harness and forget the chat, its log and its queue.
+    Remove {
+        chat: String,
+    },
     /// Queue a message; turns run one at a time in order.
     Send {
         chat: String,

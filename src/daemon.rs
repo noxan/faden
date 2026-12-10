@@ -299,6 +299,7 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
             None
         }
         ClientMsg::Send { chat, id, text } => enqueue(d, &chat, id, text).err().map(error),
+        ClientMsg::Remove { chat } => remove(d, &chat).err().map(error),
     }
 }
 
@@ -754,9 +755,10 @@ fn check_spawn(chats: &HashMap<&str, &ChatInfo>, parent: &str, s: &Settings) -> 
 /// Append to the chat's log and fan out, under one lock so `seq` order matches log order.
 fn record(d: &Daemon, chat: &str, event: Event) {
     let mut chats = d.chats.lock().unwrap();
-    let c = chats
-        .get_mut(chat)
-        .expect("chat exists while its runner does");
+    // A removed chat's runner may still report its own end.
+    let Some(c) = chats.get_mut(chat) else {
+        return;
+    };
     let mut new_session = false;
     match &event {
         // Turn start/end changes the list, so sidebars can show which chats are working.
@@ -826,6 +828,30 @@ fn unresolved(log: &[Event]) -> Vec<String> {
 fn state_dir(port: u16) -> PathBuf {
     let home = std::env::home_dir().expect("home dir");
     home.join(format!(".faden/{port}"))
+}
+
+/// Dropping the chat drops its inbox, so its runner ends and the harness is killed.
+fn remove(d: &Daemon, chat: &str) -> Result<(), String> {
+    let mut chats = d.chats.lock().unwrap();
+    let c = chats.get(chat).ok_or(format!("no chat {chat}"))?;
+    if c.info.busy {
+        return Err(format!(
+            "chat {chat} is working; remove it once its turn ends"
+        ));
+    }
+    // Sub-agent checks walk up the parent chain, so keep the tree whole.
+    if chats
+        .values()
+        .any(|k| k.info.parent.as_deref() == Some(chat))
+    {
+        return Err(format!("chat {chat} has sub-agents; remove them first"));
+    }
+    chats.remove(chat);
+    save(d.port, &chats);
+    let _ = std::fs::remove_file(events_path(d.port, chat));
+    let _ = std::fs::remove_file(queue_path(d.port, chat));
+    let _ = d.changed.send(());
+    Ok(())
 }
 
 fn events_path(port: u16, chat: &str) -> PathBuf {
