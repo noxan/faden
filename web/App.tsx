@@ -81,6 +81,12 @@ function Nav() {
 }
 
 // Every chat's state at a glance: a ring that spins while a turn runs.
+// A subtle glyph for a todo's status or a sub-agent's state.
+const ICONS: Record<string, string> = {
+  open: "○", running: "◐", working: "◐", waiting: "◷", idle: "◷", done: "✓", archived: "✓", stopped: "■",
+};
+const Icon = ({ s }: { s: string }) => <span className="icon" aria-hidden>{ICONS[s] ?? "·"}</span>;
+
 function Dot({ state }: { state: string }) {
   return <span className={`dot ${state}`} role="img" aria-label={state} title={state} />;
 }
@@ -305,6 +311,7 @@ function Board() {
               </td>
               <td>{t.sub ? name(t.sub.id) : (t.agent ?? "—")}</td>
               <td>
+                <Icon s={t.status} />
                 {t.status}
                 {t.sub?.attention && <button className="text" onClick={() => showReport(t.sub!.id)}><b> · needs you</b></button>}
               </td>
@@ -321,6 +328,7 @@ function Board() {
               </td>
               <td>{name(r.id)}</td>
               <td>
+                <Icon s={r.state} />
                 {r.state}
                 {r.attention && <b> · needs you</b>}
               </td>
