@@ -85,7 +85,7 @@ pub async fn new(
     Ok(())
 }
 
-/// Ask the running daemon to exit once idle.
+/// Ask the running daemon to exit.
 pub async fn shutdown(port: u16) -> anyhow::Result<()> {
     Conn::open(port).await?.send(ClientMsg::Shutdown).await
 }
