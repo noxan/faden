@@ -71,6 +71,10 @@ pub enum ClientMsg {
         id: String,
         allow: bool,
     },
+    /// Stop an idle chat and forget it: its log, queue, and a clean sub-agent worktree.
+    Remove {
+        chat: String,
+    },
     /// Stop every harness and exit at once; the next daemon resumes the chats.
     Shutdown,
     /// Queue a message; turns run one at a time in order.

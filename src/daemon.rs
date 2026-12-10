@@ -289,6 +289,7 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
             None
         }
         ClientMsg::Send { chat, id, text } => enqueue(d, &chat, id, text).err().map(error),
+        ClientMsg::Remove { chat } => Some(remove(d, &chat).map_or_else(error, |_| list(d))),
     }
 }
 
@@ -503,6 +504,54 @@ fn start(d: &Daemon, info: ChatInfo, check: bool) -> Result<ChatInfo, String> {
         record(&d, &id, Event::Stopped { error });
     });
     Ok(info)
+}
+
+/// Forget an idle chat. Dropping its inbox ends the harness. A sub-agent's worktree goes too
+/// if it is clean, and its branch if merged; otherwise both stay for a human to look at.
+fn remove(d: &Daemon, chat: &str) -> Result<(), String> {
+    let info = {
+        let mut chats = d.chats.lock().unwrap();
+        let c = chats.get(chat).ok_or(format!("no chat {chat}"))?;
+        if c.info.busy || !c.queue.turns.is_empty() {
+            return Err(format!("chat {chat} is working; wait until it is idle"));
+        }
+        let info = chats.remove(chat).unwrap().info;
+        save(d.port, &chats);
+        info
+    };
+    let _ = std::fs::remove_file(events_path(d.port, chat));
+    let _ = std::fs::remove_file(queue_path(d.port, chat));
+    let _ = d.changed.send(());
+    let home = std::env::home_dir().ok_or("no home dir")?;
+    if info.cwd.starts_with(home.join(".faden/workspaces")) {
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(&info.cwd)
+                .args(args)
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .unwrap_or_default()
+        };
+        let branch = git(&["branch", "--show-current"]);
+        let common = git(&["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+        // `worktree remove` refuses a dirty worktree; `branch -d` refuses an unmerged branch.
+        if git(&["status", "--porcelain"]).is_empty() {
+            let main = PathBuf::from(common);
+            let _ = std::process::Command::new("git")
+                .arg("--git-dir")
+                .arg(&main)
+                .args(["worktree", "remove"])
+                .arg(&info.cwd)
+                .output();
+            let _ = std::process::Command::new("git")
+                .arg("--git-dir")
+                .arg(&main)
+                .args(["branch", "-d", &branch])
+                .output();
+        }
+    }
+    Ok(())
 }
 
 /// Queue a turn, prefixed with any pending sub-agent notes.
@@ -736,9 +785,10 @@ fn check_spawn(chats: &HashMap<&str, &ChatInfo>, parent: &str, s: &Settings) -> 
 /// Append to the chat's log and fan out, under one lock so `seq` order matches log order.
 fn record(d: &Daemon, chat: &str, event: Event) {
     let mut chats = d.chats.lock().unwrap();
-    let c = chats
-        .get_mut(chat)
-        .expect("chat exists while its runner does");
+    // Gone after `remove`: its runner may still report the harness exiting.
+    let Some(c) = chats.get_mut(chat) else {
+        return;
+    };
     let mut new_session = false;
     match &event {
         // Turn start/end changes the list, so sidebars can show which chats are working.
