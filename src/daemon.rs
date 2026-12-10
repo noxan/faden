@@ -1685,7 +1685,15 @@ fn save(port: u16, chats: &HashMap<String, Chat>) {
     write_atomic(&state_dir(port).join("chats.json"), &json);
 }
 
-/// Resume every saved chat that has a harness session or something to deliver, under its old id.
+/// A saved chat as the new daemon starts it: nothing running from before the restart.
+fn revive(mut info: ChatInfo) -> ChatInfo {
+    info.busy = false; // a turn cut off by the restart is not running anymore
+    info.waiting = false; // its approvals died with the old daemon
+    info.running = !info.archived;
+    info
+}
+
+/// Resume every saved chat under its old id: its session if it has one, else a fresh harness.
 fn restore(d: &Daemon) -> anyhow::Result<()> {
     let dir = state_dir(d.port);
     // The list used to live next to the state dir; read it there until the new one exists.
@@ -1706,19 +1714,12 @@ fn restore(d: &Daemon) -> anyhow::Result<()> {
             save_tree(d.port, &tree); // before chats.json: no saved chat names a missing record
         }
     }
-    for mut info in infos {
-        info.busy = false; // a turn cut off by the restart is not running anymore
-        info.waiting = false; // its approvals died with the old daemon
+    // Every saved chat comes back, even one that never got a message: dropping it would lose
+    // it from the sidebar. A harness that can't start leaves it listed as stopped.
+    for info in infos {
         let id = info.id.clone();
-        if !info.archived
-            && info.session.is_none()
-            && load_queue(&queue_path(d.port, &id)).turns.is_empty()
-            && load_log(&events_path(d.port, &id)).is_none_or(|l| l.is_empty())
-        {
-            continue; // never got a message: nothing to bring back
-        }
-        info.running = !info.archived;
-        if let Err(e) = start(d, info, false) {
+        // `start` without `check` has nothing to refuse; keep the line in case that changes.
+        if let Err(e) = start(d, revive(info), false) {
             eprintln!("faden: chat {id} not restored: {e}");
         }
     }
@@ -2254,6 +2255,19 @@ mod tests {
         drop(chats);
         d.chats.lock().unwrap().get_mut("t").unwrap().info.archived = true;
         assert!(edit_todo(&d, "t", &add("x")).is_err());
+    }
+
+    #[test]
+    fn every_saved_chat_is_revived() {
+        // Never got a message (no session, no log): starts fresh, not dropped.
+        let mut fresh = info("f", None, false);
+        fresh.busy = true;
+        fresh.waiting = true;
+        let f = revive(fresh);
+        assert!(f.running && !f.busy && !f.waiting);
+        let mut old = info("a", None, true);
+        old.archived = true;
+        assert!(!revive(old).running);
     }
 
     fn temp(name: &str) -> PathBuf {
