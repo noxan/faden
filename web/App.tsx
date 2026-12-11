@@ -296,7 +296,7 @@ function AgentEmoji({ id }: { id: string }) {
 // Points right when folded, turns down when open.
 function Chevron({ open }: { open: boolean }) {
   return (
-    <svg className={`chevron${open ? " open" : ""}`} viewBox="0 0 16 16" width="10" height="10" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg viewBox="0 0 16 16" width="10" height="10" style={{ verticalAlign: "middle", transform: open ? "rotate(90deg)" : "none", transition: "transform 0.15s ease" }} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M6 3.5 10.5 8 6 12.5" />
     </svg>
   );
