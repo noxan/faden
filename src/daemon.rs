@@ -2466,11 +2466,63 @@ fn unarchive(d: &Daemon, chat: &str) -> Result<(), String> {
     if !info.archived {
         return Ok(());
     }
+    // Archiving dropped a clean sub-agent worktree: bring it back, on its branch if that survived.
+    if !info.cwd.is_dir() {
+        revive_worktree(d, &info)?;
+    }
     info.archived = false;
     info.running = true;
     start(d, info, Start::Restore)?;
     save(d.port, &d.chats.lock().unwrap());
     Ok(())
+}
+
+/// Recreate a sub-agent worktree under ~/.faden/workspaces that archiving removed: from the
+/// chat's project repo (else its parent's), on its old branch if it still exists, else a new one.
+fn revive_worktree(d: &Daemon, info: &ChatInfo) -> Result<(), String> {
+    let home = std::env::home_dir().ok_or("no home dir")?;
+    let gone = || format!("folder {} is gone", info.cwd.display());
+    if !info.cwd.starts_with(home.join(".faden/workspaces")) {
+        return Err(gone());
+    }
+    let name = info
+        .cwd
+        .file_name()
+        .ok_or_else(gone)?
+        .to_string_lossy()
+        .into_owned();
+    let repo = {
+        let t = d.tree.lock().unwrap();
+        info.workspace
+            .as_deref()
+            .and_then(|w| t.workspace(w))
+            .and_then(|w| t.repo_paths(&w.project).into_iter().next())
+    };
+    let repo = repo
+        .or_else(|| {
+            let chats = d.chats.lock().unwrap();
+            Some(chats.get(info.parent.as_deref()?)?.info.cwd.clone())
+        })
+        .filter(|r| r.is_dir())
+        .ok_or_else(gone)?;
+    let p = info.cwd.to_str().ok_or("non-utf8 path")?;
+    let _ = git(&repo, &["worktree", "prune"]);
+    for branch in [format!("faden/{name}"), name.clone()] {
+        if git(
+            &repo,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("refs/heads/{branch}"),
+            ],
+        )
+        .is_ok()
+        {
+            return git(&repo, &["worktree", "add", p, &branch]).map(|_| ());
+        }
+    }
+    worktree(d, &repo, &info.cwd, &format!("faden/{name}"))
 }
 
 fn events_path(port: u16, chat: &str) -> PathBuf {
