@@ -122,7 +122,7 @@ function Nav() {
                     title={isFolded ? `Show ${children.length} sub-agent${children.length > 1 ? "s" : ""}` : "Collapse"}
                     onClick={(e) => (e.stopPropagation(), fold(c.id))}
                   >
-                    {isFolded ? "▸" : "▾"}
+                    <Chevron open={!isFolded} />
                   </button>
                 )}
                 {depth > 0 && <span className="branch">└</span>}
@@ -165,7 +165,7 @@ function Nav() {
           const head = (cls: string, label: string, title: string, key: string, add?: [string, () => void], github?: string) => (
             <div className={cls} title={title}>
               <button className="label" aria-expanded={!folded.includes(key)} onClick={() => fold(key)}>
-                {folded.includes(key) ? "▸" : "▾"} {github && <img className="org" src={`${github.split("/").slice(0, 4).join("/")}.png?size=32`} alt="" />}{label}
+                <Chevron open={!folded.includes(key)} /> {github && <img className="org" src={`${github.split("/").slice(0, 4).join("/")}.png?size=32`} alt="" />}{label}
               </button>
               {add && !archive && (
                 <button className="rm" disabled={!m.up} title={add[0]} aria-label={add[0]} onClick={add[1]}>
@@ -178,7 +178,7 @@ function Nav() {
             <Fragment key={m.name}>
               <div className="machine">
                 <button aria-expanded={!folded.includes(`machine:${m.name}`)} onClick={() => fold(`machine:${m.name}`)}>
-                  {folded.includes(`machine:${m.name}`) ? "▸" : "▾"} {m.up ? m.name : `${m.name} (offline)`}
+                  <Chevron open={!folded.includes(`machine:${m.name}`)} /> {m.up ? m.name : `${m.name} (offline)`}
                 </button>
               </div>
               {!folded.includes(`machine:${m.name}`) && <>
@@ -293,6 +293,15 @@ function AgentEmoji({ id }: { id: string }) {
 
 // The status ring breathes during a turn and glows while it waits on a human. A dashed ring marks a read-only external session.
 // Run state is the ring's motion; work status is its colour and fill.
+// Points right when folded, turns down when open.
+function Chevron({ open }: { open: boolean }) {
+  return (
+    <svg className={`chevron${open ? " open" : ""}`} viewBox="0 0 16 16" width="10" height="10" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M6 3.5 10.5 8 6 12.5" />
+    </svg>
+  );
+}
+
 function Dot({ state, external, status }: { state: string; external?: boolean; status?: ChatStatus }) {
   const label = [state, status && CHAT_STATUSES[status], external && "external"].filter(Boolean).join(", ");
   return (

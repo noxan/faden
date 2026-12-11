@@ -15,6 +15,7 @@
   nav .org { width: 14px; height: 14px; border-radius: 3px; vertical-align: -2px; margin-right: 5px; }
   #settings .usage { margin-bottom: 4px; } #settings .usage .hot { color: light-dark(#b07800, #e0b040); font-weight: 600; }
   nav .chat { display: flex; align-items: center; white-space: pre; position: relative; }
+  .chevron { vertical-align: middle; transition: transform 0.15s ease; } .chevron.open { transform: rotate(90deg); }
   nav .fold { position: absolute; width: 18px; padding: 0; border: 0; background: none; color: #999; font: inherit; cursor: pointer; opacity: 0; }
   nav .chat:hover .fold, nav .fold.folded, nav .fold:focus-visible { opacity: 1; }
   nav .chat:hover .fold + .branch, nav .fold.folded + .branch, nav .fold:focus-visible + .branch { visibility: hidden; }
