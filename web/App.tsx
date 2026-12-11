@@ -61,6 +61,7 @@ function Nav() {
               >
                 {depth > 0 && <span className="branch">└</span>}
                 <Dot state={c.archived || !c.running ? "stopped" : c.waiting ? "waiting" : c.busy ? "working" : "idle"} external={c.watch} />
+                <AgentEmoji id={c.id} />
                 <span className="label" title={`${c.name}\n${c.cwd}`}>
                   {`${c.name || c.cwd.split("/").pop()} · ${c.harness} · ${c.id}${c.archived ? " (archived)" : c.running ? "" : " (stopped)"}${c.watch ? " (read-only)" : ""}`}
                 </span>
@@ -136,14 +137,31 @@ function Nav() {
   );
 }
 
-// Every chat's state at a glance: a ring that spins while a turn runs.
 // A subtle glyph for a todo's status or a sub-agent's state.
 const ICONS: Record<string, string> = {
   open: "○", running: "◐", working: "◐", waiting: "◷", idle: "◷", done: "✓", archived: "✓", stopped: "■",
 };
 const Icon = ({ s }: { s: string }) => <span className="icon" aria-hidden>{ICONS[s] ?? "·"}</span>;
 
-// A dashed ring marks a session run elsewhere (a terminal), mirrored read-only.
+const AGENT_EMOJIS = [
+  "🦊", "🐙", "🦉", "🐝", "🦦", "🐢", "🦋", "🐳",
+  "🐸", "🦜", "🦀", "🐧", "🐿️", "🦔", "🦩", "🐬",
+  "🐼", "🐨", "🦝", "🐌", "🦎", "🐞", "🦚", "🐘",
+  "🍄", "🌻", "🌵", "🍀", "🌺", "🍁", "🪴", "🌴",
+  "🍋", "🍓", "🥝", "🍒", "🍉", "🥑", "🥨", "🥐",
+  "🚀", "🪐", "☄️", "🌙", "⭐", "⚡", "🌈", "☀️",
+  "🎈", "🎨", "🎸", "🎲", "🧩", "🎯", "🪁", "🛶",
+  "💡", "🔮", "🧭", "🧪", "🧲", "🧵", "🪄", "💎",
+];
+
+function AgentEmoji({ id }: { id: string }) {
+  // The chat ID seeds the pick so it survives renames, reloads, and restarts.
+  let hash = 2166136261;
+  for (let i = 0; i < id.length; i++) hash = Math.imul(hash ^ id.charCodeAt(i), 16777619);
+  return <span className="agent-emoji" aria-hidden="true">{AGENT_EMOJIS[(hash >>> 0) % AGENT_EMOJIS.length]}</span>;
+}
+
+// The status ring spins during a turn. A dashed ring marks a read-only external session.
 function Dot({ state, external }: { state: string; external?: boolean }) {
   const label = external ? `${state}, external` : state;
   return <span className={`dot ${state}${external ? " external" : ""}`} role="img" aria-label={label} title={label} />;
@@ -251,6 +269,7 @@ function ChatLink({ id, name, status }: { id: string; name?: string; status?: bo
   return (
     <>
       {status && <Dot state={c?.running ? state : "stopped"} />}
+      <AgentEmoji id={id} />
       {c ? <button className="link" onClick={() => open(m, id)}>{label}</button> : label}
       {status && ` · ${state}`}
     </>
