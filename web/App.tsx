@@ -15,7 +15,7 @@ import { type Ev, type Usage, PAGE, editOutbox, getVersion, isOpen, machines, op
 function Nav() {
   const [archive, setArchive] = useState(false);
   // Right-click menu: where, and its items.
-  const [menu, setMenu] = useState<{ x: number; y: number; items: [string, () => void][] } | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; items: [string, () => void, string?][] } | null>(null);
   useEffect(() => {
     if (!menu) return;
     const close = () => setMenu(null);
@@ -46,7 +46,7 @@ function Nav() {
                 onClick={() => open(m, c.id)}
                 onContextMenu={(e) => {
                   const w = m.tree.workspaces.find((x: any) => x.id === c.workspace);
-                  const items: [string, () => void][] = (w ? tryActions(m.tree, w) : []).map((t, i) => [i || !w.branch ? t.label : `${t.label} (⌘B)`, () => send(m, { type: "try", workspace: t.id })]);
+                  const items: [string, () => void, string?][] = (w ? tryActions(m.tree, w) : []).map((t, i) => [t.label, () => send(m, { type: "try", workspace: t.id }), i || !w.branch ? undefined : "⌘B"]);
                   if (w?.branch) items.push(["Delete worktree", () => {
                     const q = `Delete ${w.name}'s worktree and branch? Its chats are archived; unmerged commits are lost. Uncommitted changes block this.`;
                     if (confirm(q)) send(m, { type: "delete_workspace", workspace: w.id });
@@ -114,9 +114,10 @@ function Nav() {
       </div>
       {menu && (
         <div className="menu" role="menu" style={{ left: menu.x, top: menu.y }}>
-          {menu.items.map(([label, run]) => (
+          {menu.items.map(([label, run, keys]) => (
             <button key={label} role="menuitem" autoFocus onClick={() => (setMenu(null), run())}>
               {label}
+              {keys && <kbd>{keys}</kbd>}
             </button>
           ))}
         </div>
