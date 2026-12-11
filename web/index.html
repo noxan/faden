@@ -10,7 +10,7 @@
   body { font: 14px ui-monospace, Menlo, monospace; margin: 0; display: flex; height: 100vh; }
   nav { display: flex; flex-direction: column; width: 220px; min-width: 120px; max-width: 60vw; flex-shrink: 0; border-right: 1px solid light-dark(#ddd, #444); overflow: hidden; resize: horizontal; }
   nav div { padding: 4px 8px; cursor: pointer; } nav .on { background: light-dark(#eee, #333); }
-  nav .machine { font-weight: 600; cursor: default; background: light-dark(#f6f6f6, #222); }
+  nav .machine { font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: #999; cursor: default; background: light-dark(#f6f6f6, #222); }
   #settings .usage { margin-bottom: 4px; } #settings .usage .hot { color: light-dark(#b07800, #e0b040); font-weight: 600; }
   nav .chat { display: flex; align-items: center; white-space: pre; }
   nav .project { display: flex; align-items: center; cursor: default; color: light-dark(#555, #aaa); }
@@ -38,8 +38,11 @@
   nav .chat.waiting .label { font-weight: 600; }
   @media (prefers-reduced-motion: reduce) { .dot.working, .dot.waiting { animation: none; } }
   main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-  #log { flex: 1; overflow: auto; padding: 8px 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
-  .user { font-weight: 600; margin-top: 8px; } .pending { opacity: 0.5; } .pending .tag { font-weight: normal; }
+  #log { flex: 1; overflow: auto; padding: 12px 20px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+  /* Your own messages: a full-width tinted bar. The chevron is drawn, as ❯ is missing from most monospace fonts and sits off-centre. */
+  .user { margin: 14px -20px 6px; padding: 1px 20px; background: light-dark(#f6f6f6, #222); }
+  .user::before { content: ""; display: inline-block; width: 0.42em; height: 0.42em; margin: 0 1.3ch 0 -0.15em; border: solid currentColor; border-width: 1.5px 1.5px 0 0; transform: rotate(45deg); vertical-align: 0.09em; opacity: 0.6; }
+  .pending { opacity: 0.5; } .pending .tag { font-weight: normal; }
   .act { border: none; background: none; cursor: pointer; color: light-dark(#06c, #6af); font: inherit; font-weight: normal; opacity: 0; } .pending:hover .act, .act:focus-visible { opacity: 1; }
   .editing { margin-top: 8px; gap: 4px; align-items: flex-start; } .tool { color: light-dark(#666, #aaa); font-family: monospace; }
   #more { color: light-dark(#06c, #6af); cursor: pointer; margin-bottom: 8px; }
@@ -79,7 +82,7 @@
   .banner .secondary { border: none; background: none; color: light-dark(#06c, #6af); cursor: pointer; font: inherit; }
   .agent-select { display: flex; flex: none; align-items: center; gap: 6px; padding: 0 8px; }
   .agent-select select { font: inherit; }
-  #message { min-width: 0; }
+  main > form { border-top: 1px solid light-dark(#ddd, #444); align-items: center; } #message { min-width: 0; border: 0; outline: none; }
   #attach { width: 40px; font-size: 18px; border: none; background: none; cursor: pointer; }
   #stop { width: 40px; font-size: 14px; border: none; background: none; cursor: pointer; }
   #suggest { border-top: 1px solid light-dark(#ddd, #444); padding: 4px 0; max-height: 40vh; overflow-y: auto; }
