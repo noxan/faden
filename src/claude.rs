@@ -336,7 +336,8 @@ pub fn history_from(transcript: &str) -> Vec<Event> {
             let Ok(v) = serde_json::from_str::<Value>(line) else {
                 return vec![];
             };
-            if v["isSidechain"] == true || v["isMeta"] == true {
+            // A compaction summary is written as a user message but starts no turn.
+            if v["isSidechain"] == true || v["isMeta"] == true || v["isCompactSummary"] == true {
                 return vec![];
             }
             if v["type"] == "system" && v["subtype"] == "turn_duration" {
@@ -784,5 +785,11 @@ mod tests {
                 Event::TurnCompleted { usage: None },
             ]
         );
+    }
+
+    #[test]
+    fn compaction_summary_is_not_a_turn() {
+        let t = r#"{"type":"user","uuid":"c1","isCompactSummary":true,"message":{"role":"user","content":"summary"}}"#;
+        assert!(history_from(t).is_empty());
     }
 }
