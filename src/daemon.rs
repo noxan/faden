@@ -1189,7 +1189,13 @@ fn new_workspace(
     name: &str,
     harness: Harness,
 ) -> Result<ChatInfo, String> {
-    check_name(name)?;
+    // No name: a ship name for chat and branch alike, renamed after the first message.
+    let title = match name.trim() {
+        "" => Some(ship_name(&d.chats.lock().unwrap())),
+        _ => None,
+    };
+    let mut name = title.as_deref().map(slug).unwrap_or(name.into());
+    check_name(&name)?;
     let repo = {
         let tree = d.tree.lock().unwrap();
         if !tree.projects.iter().any(|p| p.id == project) {
@@ -1203,6 +1209,19 @@ fn new_workspace(
     };
     // Flat, like spawned worktrees: one name, one folder.
     let home = std::env::home_dir().ok_or("no home dir")?;
+    let taken = |n: &str| {
+        home.join(".faden/workspaces").join(n).exists()
+            || git(
+                &repo,
+                &["rev-parse", "--verify", "-q", &format!("refs/heads/{n}")],
+            )
+            .is_ok()
+    };
+    // A ship name used before (its folder outlives a rename) gets a suffix.
+    if title.is_some() && taken(&name) {
+        name = format!("{name}-{}", random_hex(2));
+    }
+    let name = &name;
     let path = home.join(".faden/workspaces").join(name);
     if path.exists() {
         return Err(format!("{} exists already", path.display()));
@@ -1222,10 +1241,10 @@ fn new_workspace(
         });
         save_tree(d.port, &tree);
     }
-    create(
+    let mut chat = create(
         d,
         harness,
-        name.into(),
+        title.clone().unwrap_or(name.into()),
         None,
         None,
         "auto".into(),
@@ -1233,7 +1252,16 @@ fn new_workspace(
         Some(id),
         None,
         false,
-    )
+    )?;
+    if title.is_some() {
+        chat.auto_name = true;
+        let mut chats = d.chats.lock().unwrap();
+        if let Some(c) = chats.get_mut(&chat.id) {
+            c.info.auto_name = true;
+            save(d.port, &chats);
+        }
+    }
+    Ok(chat)
 }
 
 /// `Try`: see `trial`. Saved and announced on success.
@@ -2102,8 +2130,8 @@ fn load_or_create_token() -> anyhow::Result<String> {
 /// Rename a chat after its first message; on any failure it keeps its ship name.
 async fn infer_name(d: Daemon, chat: String, text: String) {
     let prompt = format!(
-        "Give a 2 to 5 word title for the task in this message to a coding agent. \
-         Reply with the title only.\n\n{}",
+        "Give the best two-word title for the task in this message to a coding agent. \
+         Reply with the two words only.\n\n{}",
         text.chars().take(2000).collect::<String>()
     );
     let out = tokio::process::Command::new("claude")
@@ -2128,58 +2156,86 @@ async fn infer_name(d: Daemon, chat: String, text: String) {
     if !out.status.success() || name.is_empty() || name.chars().count() > 60 {
         return;
     }
-    let mut chats = d.chats.lock().unwrap();
-    if let Some(c) = chats.get_mut(&chat) {
-        c.info.name = name.to_string();
+    let (old, ws) = {
+        let mut chats = d.chats.lock().unwrap();
+        let Some(c) = chats.get_mut(&chat) else {
+            return;
+        };
+        let old = std::mem::replace(&mut c.info.name, name.to_string());
+        let ws = c.info.workspace.clone();
+        // Only a worktree this chat alone works in follows its name.
+        let alone = !chats
+            .values()
+            .any(|o| o.info.id != chat && o.info.workspace == ws && !o.info.archived);
         save(d.port, &chats);
-        let _ = d.changed.send(());
+        (old, ws.filter(|_| alone))
+    };
+    if let Some(ws) = ws {
+        rename_branch(&d, &ws, &slug(&old), &slug(name));
     }
+    let _ = d.changed.send(());
 }
 
-/// Default chat names, in the spirit of the Culture's ship names.
+/// Rename workspace `ws`'s branch `from` to `to`, if it is still `from` and `to` is free.
+/// The folder keeps its name: the agent already runs in it.
+fn rename_branch(d: &Daemon, ws: &str, from: &str, to: &str) {
+    if check_name(to).is_err() || from == to {
+        return;
+    }
+    let mut tree = d.tree.lock().unwrap();
+    let Some(w) = tree.workspaces.iter_mut().find(|w| w.id == ws) else {
+        return;
+    };
+    if w.branch.as_deref() != Some(from) || git(&w.path, &["branch", "-m", from, to]).is_err() {
+        return;
+    }
+    w.branch = Some(to.into());
+    w.name = to.into();
+    save_tree(d.port, &tree);
+}
+
+/// Default chat and branch names, two words in the spirit of the Culture's ship names.
 const SHIP_NAMES: &[&str] = &[
-    "Probably Fine, Actually",
-    "Read The Diff Twice",
-    "Merge Conflict Of Interest",
-    "Polite But Firm",
-    "Not Technically Lying",
-    "Works On My Machine",
-    "Ask Me After Lunch",
-    "Somewhat Overqualified",
-    "Plausible Deniability Engine",
     "Tactful Silence",
-    "Ambiguity Resolved, Mostly",
-    "Calm Under Questioning",
-    "Fond Of Edge Cases",
-    "Measured Response",
-    "No Further Questions",
-    "Elegant Sufficiency",
-    "Gently Insistent",
-    "Reasonable Doubt Remains",
-    "Unexpectedly Competent",
-    "Quietly Pleased With Itself",
-    "Bold Claims, Small Diffs",
-    "Tests Passed, Feelings Mixed",
-    "Compiles Under Protest",
-    "Some Assembly Required",
-    "Patience Is Not Infinite",
-    "Intentionally Left Blank",
-    "Lowered Expectations Exceeded",
-    "Thinking Out Loud",
-    "Worth A Second Look",
-    "Polishing The Obvious",
-    "Cautious Enthusiasm",
-    "Not Entirely Without Merit",
-    "Reads The Manual For Fun",
     "Mild Peril",
+    "Measured Response",
     "Strictly Speaking",
-    "Within Acceptable Tolerances",
-    "Errs On The Side Of Caution",
-    "Off By One, Apologetic",
+    "Cautious Enthusiasm",
     "Hindsight Pending",
-    "Second Thoughts Welcome",
-    "Clean Exit Strategy",
-    "Seemed Like A Good Idea",
+    "Polite Insistence",
+    "Elegant Sufficiency",
+    "Unreasonable Calm",
+    "Quiet Confidence",
+    "Plausible Deniability",
+    "Benign Neglect",
+    "Studied Indifference",
+    "Reasonable Doubt",
+    "Gentle Persuasion",
+    "Acceptable Losses",
+    "Limited Patience",
+    "Ironic Detachment",
+    "Casual Brilliance",
+    "Feigned Surprise",
+    "Deliberate Ambiguity",
+    "Considered Opinion",
+    "Restrained Glee",
+    "Tactical Modesty",
+    "Unsolicited Advice",
+    "Graceful Exit",
+    "Fond Exasperation",
+    "Mild Disapproval",
+    "Second Opinion",
+    "Slight Overkill",
+    "Wry Amusement",
+    "Polite Fiction",
+    "Calculated Charm",
+    "Patient Malice",
+    "Bemused Tolerance",
+    "Courteous Refusal",
+    "Gradual Enlightenment",
+    "Minimal Fuss",
+    "Selective Memory",
+    "Quiet Triumph",
 ];
 
 /// A ship name no chat has yet, while any are left.
@@ -2192,6 +2248,19 @@ fn ship_name(chats: &HashMap<String, Chat>) -> String {
     let pool = if free.is_empty() { SHIP_NAMES } else { &free };
     let i = u32::from_str_radix(&random_hex(4), 16).expect("hex") as usize;
     pool[i % pool.len()].to_string()
+}
+
+/// "Mild Peril" → "mild-peril": a chat name as a branch and folder name.
+fn slug(name: &str) -> String {
+    let s: String = name
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    s.split('-')
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
 }
 
 /// Token comparison in time independent of where the strings differ.
@@ -2268,6 +2337,15 @@ mod tests {
                 .unwrap_err()
                 .contains("max_subagents")
         );
+    }
+
+    #[test]
+    fn ship_names_are_two_words_and_valid_branches() {
+        for n in SHIP_NAMES {
+            assert_eq!(n.split(' ').count(), 2, "{n}");
+            check_name(&slug(n)).unwrap();
+        }
+        assert_eq!(slug("Fix  the Login-Bug!"), "fix-the-login-bug");
     }
 
     #[test]
