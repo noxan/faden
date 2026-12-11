@@ -107,8 +107,8 @@ function Nav() {
                 <Dot state={c.archived || !c.running ? "stopped" : c.waiting ? "waiting" : c.busy || c.switching ? "working" : "idle"} external={c.watch} status={currentStatus} />
                 <AgentEmoji id={c.id} />
                 <span className="chat-label">
-                  <span className="label" title={`${c.name}\n${c.cwd}`}>
-                    {`${c.name || c.cwd.split("/").pop()} · ${c.harness} · ${c.id}${c.archived ? " (archived)" : c.running ? "" : " (stopped)"}${c.watch ? " (read-only)" : ""}`}
+                  <span className="label" title={`${c.name}\n${c.harness} · ${c.id}${c.archived ? " (archived)" : c.running ? "" : " (stopped)"}${c.watch ? " (read-only)" : ""}\n${c.cwd}`}>
+                    {c.name || c.cwd.split("/").pop()}
                   </span>
                   {review && <a className="chat-pr" href={review.url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>{`PR #${review.number} · ${PR_STATUS[review.status]}`}</a>}
                 </span>
