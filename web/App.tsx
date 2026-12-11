@@ -762,9 +762,10 @@ function NewChat() {
 }
 
 // Settings, folded at the very bottom of the sidebar: add a project on a machine.
-// The page font, any installed one by name; empty or missing falls back to the monospace in index.html.
-const FONTS = ["SF Mono", "Menlo", "JetBrains Mono", "Fira Code", "Cascadia Code", "IBM Plex Mono", "Source Code Pro", "Iosevka"];
-const setPageFont = (name: string) => (document.body.style.fontFamily = name.trim() ? `"${name.trim()}", ui-monospace, monospace` : "");
+// The page font, any installed one by name; empty or missing falls back to the system font in index.html. Code stays monospace.
+const FONTS = ["system-ui", "Helvetica Neue", "Inter", "Avenir Next", "Menlo", "ui-monospace"];
+// Generic families like system-ui must stay unquoted to work.
+const setPageFont = (name: string, n = name.trim()) => (document.body.style.fontFamily = n ? `${/^(system-ui|ui-\w+)$/.test(n) ? n : `"${n}"`}, system-ui, sans-serif` : "");
 setPageFont(localStorage.getItem("faden.font") ?? "");
 const setEmojis = (on: boolean) => document.body.classList.toggle("no-emoji", !on);
 setEmojis(localStorage.getItem("faden.emoji") === "on");
@@ -785,7 +786,7 @@ function Settings() {
         Font{" "}
         <input
           list="fonts"
-          placeholder="monospace"
+          placeholder="system-ui"
           value={font}
           onChange={(e) => {
             setPageFont(e.target.value);

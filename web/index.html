@@ -7,7 +7,7 @@
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%23222'/><path d='M5 21C9 9 13 9 16 16S23 23 27 11' fill='none' stroke='%23fff' stroke-width='3.5' stroke-linecap='round'/></svg>" />
 <style>
   :root { color-scheme: light dark; } /* system theme; colors below use light-dark() */
-  body { font: 14px ui-monospace, Menlo, monospace; margin: 0; display: flex; height: 100vh; }
+  body { font: 14px system-ui, sans-serif; margin: 0; display: flex; height: 100vh; }
   nav { display: flex; flex-direction: column; width: 220px; min-width: 120px; max-width: 60vw; flex-shrink: 0; border-right: 1px solid light-dark(#ddd, #444); overflow: hidden; resize: horizontal; }
   nav div { padding: 4px 8px; cursor: pointer; } nav .on { background: light-dark(#eee, #333); }
   nav .machine { font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: #999; cursor: default; background: light-dark(#f6f6f6, #222); }
@@ -117,7 +117,8 @@
   #settings form { display: flex; flex-wrap: wrap; gap: 4px; max-width: 480px; }
   #settings input { padding: 4px; min-width: 0; flex: 1; }
   .md { white-space: normal; } .md > * { margin: 4px 0; } .md pre { background: light-dark(#f6f6f6, #222); padding: 8px; overflow: auto; }
-  .md code { font-size: 13px; } .md table { border-collapse: collapse; } .md td, .md th { border: 1px solid light-dark(#ddd, #444); padding: 2px 6px; }
+  .md code, pre { font: 13px ui-monospace, Menlo, monospace; }
+  select, button { font: inherit; } .md table { border-collapse: collapse; } .md td, .md th { border: 1px solid light-dark(#ddd, #444); padding: 2px 6px; }
   .file-preview { box-sizing: border-box; width: min(900px, calc(100vw - 32px)); max-height: calc(100vh - 32px); padding: 16px; border: 1px solid light-dark(#ccc, #444); border-radius: 6px; }
   .file-preview::backdrop { background: #0005; }
   .file-preview header { display: flex; align-items: center; gap: 12px; }
