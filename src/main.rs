@@ -61,6 +61,8 @@ enum Cmd {
     },
     /// List chats.
     Ls,
+    /// Print the latest Claude and Codex rate-limit usage, one JSON line per harness.
+    Usage,
     /// Manage repos: `faden repo add <path>`.
     Repo {
         #[command(subcommand)]
@@ -143,6 +145,7 @@ async fn main() {
             .await
         }
         Cmd::Ls => client::ls(port).await,
+        Cmd::Usage => client::usage(port).await,
         Cmd::Repo {
             cmd: RepoCmd::Add { path },
         } => client::repo_add(port, path).await,

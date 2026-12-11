@@ -193,6 +193,21 @@ pub async fn ls(port: u16) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The latest rate-limit usage, one JSON line per harness.
+pub async fn usage(port: u16) -> anyhow::Result<()> {
+    let mut conn = Conn::open(port, false).await?;
+    conn.send(ClientMsg::List).await?;
+    match conn.recv().await? {
+        ServerMsg::Chats { usage, .. } => {
+            for u in usage {
+                out(serde_json::to_string(&u)?);
+            }
+        }
+        other => bail!("unexpected reply: {other:?}"),
+    }
+    Ok(())
+}
+
 /// Add a repo and print its project's id.
 pub async fn repo_add(port: u16, path: PathBuf) -> anyhow::Result<()> {
     let path = path
