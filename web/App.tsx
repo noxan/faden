@@ -699,7 +699,9 @@ function Compose() {
     const { m, id } = s.current!;
     return (
       <div className="banner">
-        {info.conductor
+        {info.handoff
+          ? "Close this chat in Conductor. Faden will resume it here."
+          : info.conductor
           ? info.running ? `Runs in Conductor on ${m.name}; read-only here.` : `Closed in Conductor on ${m.name}.`
           : info.running ? `Runs in a terminal on ${m.name}; read-only here.` : `Its terminal on ${m.name} has closed.`}
         {/* Reveal acts on the daemon's screen; only the first machine is this one. */}
@@ -708,8 +710,27 @@ function Compose() {
             {info.conductor ? "Show Conductor" : info.running ? "Show terminal" : "Open in terminal"}
           </button>
         )}
-        {!info.running && (
-          <button className="secondary" disabled={!m.up} onClick={() => restore(m, id, "take_over")}>
+        {info.handoff && (
+          <button className="secondary" disabled={!m.up} onClick={() => send(m, { type: "conductor_handoff", chat: id, cancel: true })}>
+            Cancel takeover
+          </button>
+        )}
+        {info.conductor && info.running && !info.handoff && (
+          <>
+            <button className="secondary" disabled={!m.up} onClick={() => send(m, { type: "conductor_handoff", chat: id, reveal: m === machines[0] })}>
+              Take over
+            </button>
+            <button
+              className="secondary"
+              disabled={!m.up}
+              onClick={() => confirm("Fork this conversation in the same workspace? Both chats will share the files.") && send(m, { type: "fork_conductor", chat: id })}
+            >
+              Fork into Faden
+            </button>
+          </>
+        )}
+        {!info.running && !info.handoff && (
+          <button className="secondary" disabled={!m.up} onClick={() => send(m, { type: "take_over", chat: id })}>
             Continue here
           </button>
         )}
@@ -717,7 +738,7 @@ function Compose() {
           <button
             className="secondary"
             disabled={!m.up}
-            onClick={() => confirm(`End ${info.harness} in its terminal and continue this session here?`) && restore(m, id, "take_over", true)}
+            onClick={() => confirm(`End ${info.harness} in its terminal and continue this session here?`) && send(m, { type: "take_over", chat: id, force: true })}
           >
             Take over now
           </button>

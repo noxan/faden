@@ -6,7 +6,7 @@
 export type Tree = { projects: any[]; workspaces: any[] };
 
 // A mirror Conductor no longer lists (closed, archived or done there) leaves the sidebar too.
-export const away = (c: any) => c.archived || (c.conductor && !c.running);
+export const away = (c: any) => c.archived || (c.conductor && !c.running && !c.handoff);
 
 // A workspace's "try on main" menu: a worktree tries; the tried one refreshes or undoes, and so
 // does main while it shows one. Each id is what `try` is sent with (main's id undoes).

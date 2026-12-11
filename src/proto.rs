@@ -22,6 +22,9 @@ pub struct ChatInfo {
     pub harness: Harness,
     /// The harness's own session/thread id; known once the harness reports it.
     pub session: Option<String>,
+    /// Source session for a fork until the harness reports its new session id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork_from: Option<String>,
     pub model: Option<String>,
     pub permission_mode: String,
     pub cwd: PathBuf,
@@ -50,6 +53,9 @@ pub struct ChatInfo {
     /// The mirrored session runs in Conductor, not a terminal.
     #[serde(default)]
     pub conductor: bool,
+    /// Resume this mirror once Conductor closes the chat.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub handoff: bool,
     /// The latest `Todos` event, here so clients need not load the log back to it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub todos: Vec<Todo>,
@@ -214,6 +220,18 @@ pub enum ClientMsg {
         /// End the terminal's `claude` first, if it still runs (not for Conductor).
         #[serde(default)]
         force: bool,
+    },
+    /// Copy an open Conductor conversation into a new session in the same workspace.
+    ForkConductor {
+        chat: String,
+    },
+    /// Arm or cancel a takeover of an open Conductor chat.
+    ConductorHandoff {
+        chat: String,
+        #[serde(default)]
+        cancel: bool,
+        #[serde(default)]
+        reveal: bool,
     },
     /// A human edits the chat's todo list; the agent gets a note with its next message.
     EditTodo {

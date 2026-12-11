@@ -515,8 +515,10 @@ const APPROVAL: &str = "on-request";
 /// Ask the human, not Codex's own reviewer model (the default on eligible accounts).
 const REVIEWER: &str = "user";
 
+#[allow(clippy::too_many_arguments)]
 pub async fn run<F: Future<Output = bool>>(
     session: Option<String>,
+    fork: bool,
     model: Option<String>,
     cwd: PathBuf,
     mcp_url: String,
@@ -555,6 +557,15 @@ pub async fn run<F: Future<Output = bool>>(
 
     let config = json!({"mcp_servers": {"faden": {"url": mcp_url}}});
     let thread = match &session {
+        Some(id) if fork => {
+            rpc.call(
+                "thread/fork",
+                json!({"threadId": id, "cwd": cwd, "model": model, "sandbox": SANDBOX, "approvalPolicy": APPROVAL, "approvalsReviewer": REVIEWER, "config": config, "excludeTurns": true}),
+                emit,
+                ask,
+            )
+            .await?
+        }
         Some(id) => {
             rpc.call(
                 "thread/resume",
