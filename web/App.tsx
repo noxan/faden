@@ -5,7 +5,7 @@ import { chatMarkdown, fileContent } from "./file-preview";
 import { group } from "./group";
 import { harnessName, switchActions, switchTargets } from "./handoff";
 import { slash, suggest, type Suggestion } from "./slash";
-import { away, CHAT_STATUSES, type ChatStatus, effectiveStatus, onMain, sidebar, tryActions } from "./sidebar";
+import { away, CHAT_STATUSES, type ChatStatus, effectiveStatus, nextSteps, onMain, sidebar, tryActions } from "./sidebar";
 import { type Ev, type Machine, type Usage, PAGE, closePreview, editOutbox, getVersion, isOpen, machines, open, outbox, post, previewFile, restore, s, send, showSettings, subscribe, typing } from "./store";
 import { mayTouch, presence, scopeLabel, shareScopes } from "./people";
 import { versionStatus } from "./version";
@@ -1108,8 +1108,21 @@ function Compose() {
       </div>
     );
   }
+  // Next steps show once the agent is idle in its own worktree; the agent does the git work.
+  const branch = current && info && !info.busy && !info.waiting && current.m.tree.workspaces.find((w: any) => w.id === info.workspace)?.branch;
+  const steps = branch ? nextSteps(current.m.pullRequests[current.id]) : [];
   return (
     <>
+      {steps.length > 0 && (
+        <div className="banner next">
+          <span>{branch}</span>
+          {steps.map((st) => (
+            <button key={st.label} type="button" className="secondary" disabled={!current!.m.up} title={st.text} onClick={() => post(current!.m, { type: "send", chat: current!.id, id: crypto.randomUUID(), text: st.text, files: [] })}>
+              {st.label}
+            </button>
+          ))}
+        </div>
+      )}
       {files.length > 0 && (
         <div id="files">
           {files.map((f, i) => (

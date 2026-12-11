@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { onMain, sidebar, tryActions } from "./sidebar";
+import { nextSteps, onMain, sidebar, tryActions } from "./sidebar";
 
 const tree = {
   projects: [{ id: "p", name: "faden" }, { id: "e", name: "empty" }],
@@ -73,4 +73,11 @@ test("try on main: worktrees try; the tried one and main undo", () => {
   expect(tryActions(tried, b)).toEqual([{ label: "Try on main", id: "b" }]);
   expect(tryActions(tried, m)).toEqual([undo]);
   expect([onMain(tried, "a"), onMain(tried, "b")]).toEqual([true, false]);
+});
+
+test("next steps: merge or open a PR, merge an open PR, nothing once it's merged", () => {
+  expect(nextSteps().map((s) => s.label)).toEqual(["Merge", "Open PR"]);
+  expect(nextSteps({ result: "missing" }).map((s) => s.label)).toEqual(["Merge", "Open PR"]);
+  expect(nextSteps({ result: "found", number: 7, status: "approved" }).map((s) => s.label)).toEqual(["Merge PR #7"]);
+  expect(nextSteps({ result: "found", number: 7, status: "merged" })).toEqual([]);
 });

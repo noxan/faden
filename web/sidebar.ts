@@ -52,3 +52,16 @@ export function sidebar(list: any[], tree: Tree, archive: boolean, status: ChatS
   const shown = new Set(projects.flatMap((x) => x.workspaces.flatMap((w) => w.roots)));
   return { projects, loose: roots.filter((c) => !shown.has(c)), kids };
 }
+
+// Next steps for an idle worktree chat, each sent to its agent as a message: merge or open a PR,
+// or merge the PR it already has. `pr` is only looked up for chats in review.
+export function nextSteps(pr?: { result: string; number?: number; status?: string }): { label: string; text: string }[] {
+  if (pr?.result === "found") {
+    if (pr.status === "merged" || pr.status === "closed") return [];
+    return [{ label: `Merge PR #${pr.number}`, text: `Merge PR #${pr.number} once its checks pass, then delete its branch.` }];
+  }
+  return [
+    { label: "Merge", text: "Merge this branch: commit any remaining work atomically, rebase on the default branch, fast-forward it to your work and push (no PR)." },
+    { label: "Open PR", text: "Open a PR: commit any remaining work atomically, push this branch and open a pull request against the default branch." },
+  ];
+}
