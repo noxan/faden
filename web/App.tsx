@@ -168,7 +168,12 @@ function Nav() {
           );
           return (
             <Fragment key={m.name}>
-              <div className="machine">{m.up ? m.name : `${m.name} (offline)`}</div>
+              <div className="machine">
+                <button aria-expanded={!folded.includes(`machine:${m.name}`)} onClick={() => fold(`machine:${m.name}`)}>
+                  {folded.includes(`machine:${m.name}`) ? "▸" : "▾"} {m.up ? m.name : `${m.name} (offline)`}
+                </button>
+              </div>
+              {!folded.includes(`machine:${m.name}`) && <>
               {m.up && status !== "all" && !projects.length && !loose.length && <div className="empty-status">No matching sessions</div>}
               {projects.map(({ p, workspaces }) => (
                 <Fragment key={p.id}>
@@ -182,6 +187,7 @@ function Nav() {
               ))}
               {loose.length > 0 && head("project", "Other folders", "Chats outside any added project")}
               {loose.map((c) => row(c, 0))}
+              </>}
             </Fragment>
           );
         })}
