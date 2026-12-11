@@ -1673,7 +1673,13 @@ fn record(d: &Daemon, chat: &str, event: Event) {
         && c.info.auto_name
     {
         c.info.auto_name = false;
-        tokio::spawn(infer_name(d.clone(), chat.to_string(), text.clone()));
+        save_list = true;
+        tokio::spawn(infer_name(
+            d.clone(),
+            chat.to_string(),
+            c.info.name.clone(),
+            text.clone(),
+        ));
     }
     match &event {
         // Turn start/end changes the list, so sidebars can show which chats are working.
@@ -2258,19 +2264,15 @@ fn load_or_create_token() -> anyhow::Result<String> {
     Ok(token)
 }
 
-/// Rename a chat after its first message; on any failure it keeps its ship name.
-async fn infer_name(d: Daemon, chat: String, text: String) {
-    let name_of = || {
-        let chats = d.chats.lock().unwrap();
-        chats.get(&chat).map(|c| c.info.name.clone())
-    };
-    let before = name_of();
+/// Rename a chat after its first message, keeping the ship name if both attempts fail.
+async fn infer_name(d: Daemon, chat: String, before: String, text: String) {
     let prompt = format!(
         "Give the best two-word title for the task in this message to a coding agent. \
          Reply with the two words only.\n\n{}",
         text.chars().take(2000).collect::<String>()
     );
-    let out = tokio::process::Command::new("claude")
+    let mut claude = tokio::process::Command::new("claude");
+    claude
         .args([
             "-p",
             "--model",
@@ -2280,23 +2282,75 @@ async fn infer_name(d: Daemon, chat: String, text: String) {
             "--strict-mcp-config",
             &prompt,
         ])
-        // Not the chat's folder: its CLAUDE.md and hooks have no say in a title.
-        .current_dir(std::env::temp_dir())
         .env_remove("CLAUDECODE")
-        .env_remove("CLAUDE_CODE_ENTRYPOINT")
-        .output()
-        .await;
-    let Ok(out) = out else { return };
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let name = stdout.lines().next().unwrap_or("").trim().trim_matches('"');
-    // Renamed by hand meanwhile: that title stays.
-    if out.status.success() && name_of() == before {
-        let _ = set_name(&d, &chat, name);
+        .env_remove("CLAUDE_CODE_ENTRYPOINT");
+    let name = match request_title(claude).await {
+        Some(name) => Some(name),
+        None => {
+            let mut codex = tokio::process::Command::new("codex");
+            codex.args([
+                "exec",
+                "--model",
+                "gpt-6-luna",
+                "--sandbox",
+                "read-only",
+                "--ephemeral",
+                "--ignore-user-config",
+                "--skip-git-repo-check",
+                "--disable",
+                "shell_tool",
+                "--disable",
+                "hooks",
+                "-c",
+                "approval_policy=\"never\"",
+                "-c",
+                "web_search=\"disabled\"",
+                "-c",
+                "model_reasoning_effort=\"low\"",
+                &prompt,
+            ]);
+            request_title(codex).await
+        }
+    };
+    if let Some(name) = name {
+        let _ = set_name_if_current(&d, &chat, &name, Some(&before));
+    } else {
+        eprintln!("faden: neither Claude Haiku nor Codex Luna returned a title for chat {chat}");
     }
+}
+
+async fn request_title(mut command: tokio::process::Command) -> Option<String> {
+    // Run away from the chat's repo so its instructions and hooks don't affect naming.
+    command
+        .current_dir(std::env::temp_dir())
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let out = tokio::time::timeout(std::time::Duration::from_secs(60), command.output())
+        .await
+        .ok()?
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let name = stdout.trim().trim_matches('"').trim();
+    (name.lines().count() == 1
+        && name.split_whitespace().count() == 2
+        && name.chars().count() <= 60)
+        .then(|| name.to_owned())
 }
 
 /// Retitle a chat; the branch of a worktree it works in alone follows, if it was named after it.
 pub fn set_name(d: &Daemon, chat: &str, name: &str) -> Result<String, String> {
+    set_name_if_current(d, chat, name, None)
+}
+
+fn set_name_if_current(
+    d: &Daemon,
+    chat: &str,
+    name: &str,
+    expected: Option<&str>,
+) -> Result<String, String> {
     let name = name.trim();
     if name.is_empty() || name.chars().count() > 60 {
         return Err("a name has 1 to 60 characters".into());
@@ -2304,6 +2358,9 @@ pub fn set_name(d: &Daemon, chat: &str, name: &str) -> Result<String, String> {
     let (old, ws) = {
         let mut chats = d.chats.lock().unwrap();
         let c = chats.get_mut(chat).ok_or(format!("no chat {chat}"))?;
+        if expected.is_some_and(|expected| c.info.name != expected) {
+            return Err("chat title changed during naming".into());
+        }
         c.info.auto_name = false;
         let old = std::mem::replace(&mut c.info.name, name.to_string());
         let ws = c.info.workspace.clone();
