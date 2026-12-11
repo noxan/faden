@@ -32,14 +32,11 @@ test("every chat shows once, sub-agents under their parent", () => {
   const live = sidebar(list, tree, false);
   const archived = sidebar(list, tree, true);
   expect([...flat(live), ...flat(archived)].sort()).toEqual(list.map((c) => c.id).sort());
-  const ws = live.projects[0].workspaces;
-  expect(ws.map((x) => [x.w.id, x.roots.map((c) => c.id)])).toEqual([
-    ["main", ["top"]],
-    ["spawned", ["human"]],
-    ["feat", []], // empty, but a human's: listed to start chats in
+  expect(live.projects.map((x) => [x.p.id, x.workspaces.map((w) => [w.w.id, w.roots.map((c) => c.id)])])).toEqual([
+    ["p", [["main", ["top"]], ["spawned", ["human"]]]], // feat: no chats, not shown
+    ["e", []], // empty: listed to start chats in
   ]);
   expect(live.kids({ id: "top" }).map((c) => c.id)).toEqual(["sub"]);
-  expect(live.projects[1].workspaces.map((x) => x.w.id)).toEqual(["emain"]);
   expect(live.loose.map((c) => c.id)).toEqual(["loose", "dangling"]);
   expect(archived.projects.map((x) => [x.p.id, x.workspaces.map((w) => w.w.id)])).toEqual([["p", ["spawned"]]]);
 });
