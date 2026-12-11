@@ -557,9 +557,10 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
             let roots = (!d.settings.preview_any_file).then(|| {
                 let t = d.tree.lock().unwrap();
                 let repos = t.repos.iter().map(|r| r.path.clone());
-                repos
-                    .chain(t.workspaces.iter().map(|w| w.path.clone()))
-                    .collect()
+                let workspaces = t.workspaces.iter().map(|w| w.path.clone());
+                // Files dropped into this chat, so their listed paths preview too.
+                let dropped = attachments(d, &chat);
+                repos.chain(workspaces).chain([dropped]).collect()
             });
             let out = out.clone();
             tokio::task::spawn_blocking(move || {
@@ -1216,6 +1217,10 @@ fn preview_file(path: &Path, roots: Option<Vec<PathBuf>>) -> Result<Upload, Stri
     })
 }
 
+fn attachments(d: &Daemon, chat: &str) -> PathBuf {
+    state_dir(d.port).join("attachments").join(chat)
+}
+
 /// Save a message's files under the state dir and list their paths after its text.
 fn attach(d: &Daemon, chat: &str, text: String, files: Vec<Upload>) -> Result<String, String> {
     if files.is_empty() {
@@ -1235,7 +1240,7 @@ fn attach(d: &Daemon, chat: &str, text: String, files: Vec<Upload>) -> Result<St
     if bytes.iter().map(Vec::len).sum::<usize>() > MAX_FILE_BYTES {
         return Err("files over 10 MB in one message".into());
     }
-    let dir = state_dir(d.port).join("attachments").join(chat);
+    let dir = attachments(d, chat);
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot save files: {e}"))?;
     let mut text = if text.is_empty() {
         "Attached files:".to_string()
@@ -4106,6 +4111,28 @@ mod tests {
             matches!(rx.recv().await, Some(ServerMsg::FilePreview { result: Err(error), .. })
             if error.starts_with("only files in project folders"))
         );
+        let text = attach(
+            &d,
+            "a",
+            String::new(),
+            vec![Upload {
+                name: "drop.txt".into(),
+                data: "aGVsbG8K".into(),
+            }],
+        )
+        .unwrap();
+        let dropped = PathBuf::from(text.rsplit_once("- ").unwrap().1);
+        let request = ClientMsg::ReadFile {
+            chat: "a".into(),
+            id: "dropped".into(),
+            path: dropped,
+        };
+        assert!(handle(&d, request, &out).is_none());
+        assert!(matches!(
+            rx.recv().await,
+            Some(ServerMsg::FilePreview { result: Ok(_), .. })
+        ));
+        std::fs::remove_dir_all(attachments(&d, "a")).unwrap();
         std::fs::remove_file(outside).unwrap();
         std::fs::remove_dir_all(cwd).unwrap();
     }
