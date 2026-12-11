@@ -767,12 +767,12 @@ const FONTS = ["SF Mono", "Menlo", "JetBrains Mono", "Fira Code", "Cascadia Code
 const setPageFont = (name: string) => (document.body.style.fontFamily = name.trim() ? `"${name.trim()}", ui-monospace, monospace` : "");
 setPageFont(localStorage.getItem("faden.font") ?? "");
 const setEmojis = (on: boolean) => document.body.classList.toggle("no-emoji", !on);
-setEmojis(localStorage.getItem("faden.emoji") !== "off");
+setEmojis(localStorage.getItem("faden.emoji") === "on");
 
 function Settings() {
   const [machine, setMachine] = useState(0);
   const [font, setFont] = useState(localStorage.getItem("faden.font") ?? "");
-  const [emojis, setEmojisShown] = useState(localStorage.getItem("faden.emoji") !== "off");
+  const [emojis, setEmojisShown] = useState(localStorage.getItem("faden.emoji") === "on");
   const [path, setPath] = useState("~/workspace/");
   useEffect(() => {
     machines.filter((m) => m.up).forEach((m) => send(m, { type: "list" }));
