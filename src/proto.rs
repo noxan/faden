@@ -53,6 +53,9 @@ pub struct ChatInfo {
     /// The latest `Todos` event, here so clients need not load the log back to it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub todos: Vec<Todo>,
+    /// Slash commands the harness runs itself (from its `SessionStarted`), without the slash.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<String>,
 }
 
 /// One human message waiting for its turn.

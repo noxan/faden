@@ -572,6 +572,7 @@ pub async fn run<F: Future<Output = bool>>(
     let thread_id = str_of(&thread["thread"]["id"]);
     emit(Event::SessionStarted {
         session_id: thread_id.clone(),
+        commands: vec!["compact".into()],
     });
 
     while let Some(turn) = inbox.recv().await {

@@ -126,6 +126,9 @@ pub enum Event {
     },
     SessionStarted {
         session_id: String,
+        /// Slash commands the harness runs itself, without the slash.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        commands: Vec<String>,
     },
     // ponytail: whole text blocks only; add TextDelta when the UI streams tokens.
     Text {

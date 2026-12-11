@@ -31,6 +31,10 @@ pub fn parse_line(line: &str) -> Vec<Event> {
     match (v["type"].as_str(), v["subtype"].as_str()) {
         (Some("system"), Some("init")) => vec![Event::SessionStarted {
             session_id: str_of(&v["session_id"]),
+            commands: v["slash_commands"]
+                .as_array()
+                .map(|a| a.iter().map(str_of).collect())
+                .unwrap_or_default(),
         }],
         (Some("assistant"), _) => blocks()
             .iter()
@@ -479,7 +483,7 @@ mod tests {
 
     // Synthetic lines, trimmed copies of the real shapes captured from claude 2.1.337.
     const TURN: &str = r#"{"type":"system","subtype":"hook_started","session_id":"s1"}
-{"type":"system","subtype":"init","session_id":"s1","model":"haiku"}
+{"type":"system","subtype":"init","session_id":"s1","model":"haiku","slash_commands":["compact","context"]}
 {"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"echo hi"}}]},"session_id":"s1"}
 {"type":"user","message":{"content":[{"tool_use_id":"t1","type":"tool_result","content":"hi","is_error":false}]},"session_id":"s1"}
 {"type":"assistant","message":{"content":[{"type":"text","text":"done"}]},"session_id":"s1"}
@@ -493,7 +497,8 @@ mod tests {
             events,
             vec![
                 Event::SessionStarted {
-                    session_id: "s1".into()
+                    session_id: "s1".into(),
+                    commands: vec!["compact".into(), "context".into()],
                 },
                 Event::ToolStarted {
                     id: "t1".into(),
