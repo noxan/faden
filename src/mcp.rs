@@ -67,7 +67,9 @@ fn tools() -> Value {
             "description": "Start a sub-agent: a separate Faden chat in its own git worktree and branch, \
                 working on `task` in parallel. `name` names its worktree folder and branch <name>, and is how humans \
                 find it in the sidebar. The worktree is of your repo unless `repo` names another. It merges its own work into the default branch and reports back to you via \
-                notify_parent. Returns its chat id.",
+                notify_parent. With peer=true it is instead an independent top-level chat the human steers: no \
+                reports to you and no merging on its own; use it for independent work, not for work you \
+                need the result of. Returns its chat id.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -75,7 +77,8 @@ fn tools() -> Value {
                     "task": {"type": "string", "description": "Complete, self-contained instructions."},
                     "harness": {"type": "string", "enum": ["claude", "codex"], "description": "Defaults to your own harness."},
                     "model": {"type": "string"},
-                    "repo": {"type": "string", "description": "Absolute path to a git repo to work in; default: yours."}
+                    "repo": {"type": "string", "description": "Absolute path to a git repo to work in; default: yours."},
+                    "peer": {"type": "boolean", "default": false, "description": "Start it as your peer, not your sub-agent."}
                 },
                 "required": ["name", "task"]
             }
@@ -158,7 +161,8 @@ fn call(d: &Daemon, chat: &str, name: &Value, args: &Value) -> Value {
             let task = args["task"].as_str().unwrap_or_default();
             let model = args["model"].as_str().map(String::from);
             let repo = args["repo"].as_str();
-            spawn_subagent(d, chat, name, task, harness, model, repo)
+            let peer = args["peer"].as_bool().unwrap_or(false);
+            spawn_subagent(d, chat, name, task, harness, model, repo, peer)
         }
         "notify_parent" => {
             let text = args["text"].as_str().unwrap_or_default();

@@ -1050,7 +1050,8 @@ fn unqueue(d: &Daemon, chat: &str, id: &str) -> Result<(), String> {
 }
 
 /// The `spawn` tool: a sub-agent of `parent` in a fresh worktree of `repo`, by default the
-/// parent's.
+/// parent's. A `peer` is top-level instead: no parent, no reports, no merging on its own.
+#[allow(clippy::too_many_arguments)]
 pub fn spawn_subagent(
     d: &Daemon,
     parent: &str,
@@ -1059,6 +1060,7 @@ pub fn spawn_subagent(
     harness: Option<Harness>,
     model: Option<String>,
     repo: Option<&str>,
+    peer: bool,
 ) -> Result<String, String> {
     if task.trim().is_empty() {
         return Err("task is empty".into());
@@ -1067,11 +1069,13 @@ pub fn spawn_subagent(
     let (cwd, mode, harness) = {
         let chats = d.chats.lock().unwrap();
         let p = &chats.get(parent).ok_or(format!("no chat {parent}"))?.info;
-        (
-            p.cwd.clone(),
-            p.permission_mode.clone(),
-            harness.unwrap_or(p.harness),
-        )
+        let harness = harness.unwrap_or(p.harness);
+        // A peer has no parent for `start` to check: without this, Codex could leave its sandbox.
+        if peer {
+            let infos = chats.iter().map(|(k, c)| (k.as_str(), &c.info)).collect();
+            check_spawn(&infos, parent, harness, &d.settings)?;
+        }
+        (p.cwd.clone(), p.permission_mode.clone(), harness)
     };
     let branch = name;
     let home = std::env::home_dir().ok_or("no home dir")?;
@@ -1086,10 +1090,10 @@ pub fn spawn_subagent(
         mode,
         path.clone(),
         None,
-        Some(parent.into()),
+        (!peer).then(|| parent.into()),
         false,
     )?;
-    if let Some(ws) = &chat.workspace {
+    if let Some(ws) = chat.workspace.as_ref().filter(|_| !peer) {
         let mut tree = d.tree.lock().unwrap();
         if let Some(w) = tree
             .workspaces
@@ -1100,32 +1104,53 @@ pub fn spawn_subagent(
         }
         save_tree(d.port, &tree);
     }
-    let started = Event::SubagentStarted {
-        chat: chat.id.clone(),
-        name: name.into(),
-        task: task.into(),
-    };
-    record(d, parent, started);
-    let brief = format!(
-        "You are a sub-agent started by Faden chat {parent}. You work in your own git worktree \
-         ({}) on branch {branch}. When your work is ready, commit atomically, rebase on the \
-         default branch, fast-forward it to your work and push (no PR); you own that merge. \
-         Report to your parent with the `notify_parent` tool \
-         (faden MCP server): wake=true when done, blocked or needing a decision; wake=false for \
-         progress.\n\nTask:\n{task}",
-        path.display()
-    );
+    if !peer {
+        let started = Event::SubagentStarted {
+            chat: chat.id.clone(),
+            name: name.into(),
+            task: task.into(),
+        };
+        record(d, parent, started);
+    }
+    let brief = brief(parent, peer, &path, branch, task);
     let turn = Turn {
         id: random_hex(8),
         text: brief,
         ..Default::default()
     };
     enqueue(d, &chat.id, turn)?;
+    let (kind, then) = match peer {
+        true => ("peer", "It does not report back; the human steers it."),
+        false => ("sub-agent", "It reports back via notify_parent."),
+    };
     Ok(format!(
-        "Started sub-agent {} in {} on branch {branch}. It reports back via notify_parent.",
+        "Started {kind} {} in {} on branch {branch}. {then}",
         chat.id,
         path.display()
     ))
+}
+
+/// The first message of a spawned chat.
+fn brief(parent: &str, peer: bool, path: &Path, branch: &str, task: &str) -> String {
+    let path = path.display();
+    let (who, then) = match peer {
+        true => (
+            "an independent agent",
+            "When your work is ready, commit atomically, then wait for the human: do not merge \
+             or push unless they ask.",
+        ),
+        false => (
+            "a sub-agent",
+            "When your work is ready, commit atomically, rebase on the default branch, \
+             fast-forward it to your work and push (no PR); you own that merge. Report to your \
+             parent with the `notify_parent` tool (faden MCP server): wake=true when done, \
+             blocked or needing a decision; wake=false for progress.",
+        ),
+    };
+    format!(
+        "You are {who} started by Faden chat {parent}. You work in your own git worktree \
+         ({path}) on branch {branch}. {then}\n\nTask:\n{task}"
+    )
 }
 
 /// Where to take a sub-agent's worktree from. Git itself rejects a folder outside any repo.
@@ -2493,6 +2518,15 @@ mod tests {
         assert!(refused.contains("no parent"));
         assert!(detach_chat(&d, "kid").is_err());
         assert!(detach_chat(&d, "nope").is_err());
+    }
+
+    #[test]
+    fn a_peer_is_not_told_to_report_or_merge() {
+        let brief = |peer| brief("root", peer, Path::new("/ws/x"), "x", "do it");
+        let (peer, sub) = (brief(true), brief(false));
+        assert!(sub.contains("notify_parent") && sub.contains("you own that merge"));
+        assert!(!peer.contains("notify_parent") && !peer.contains("you own that merge"));
+        assert!(peer.contains("wait for the human") && peer.ends_with("Task:\ndo it"));
     }
 
     #[test]
