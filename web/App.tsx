@@ -114,8 +114,6 @@ function Nav() {
                   {head("project", p.name, p.id, [`New chat in ${p.name}`, () => send(m, { type: "new_workspace", project: p.id, name: "", harness: harness() })])}
                   {workspaces.map(({ w, roots }) => (
                     <Fragment key={w.id}>
-                      {/* A branch shows only when several chats share it. */}
-                      {roots.length > 1 && head("workspace", w.name, w.branch ? `${w.branch}\n${w.path}` : w.path, [`New chat in ${w.name}`, () => send(m, { type: "create", harness: harness(), session: null, model: null, permission_mode: "auto", workspace: w.id })])}
                       {roots.map((c) => row(c, 0))}
                     </Fragment>
                   ))}

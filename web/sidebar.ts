@@ -1,6 +1,5 @@
 // The sidebar's shape: project → its workspaces' top-level chats, plus loose chats (outside
-// any repo). Chats are what a human works on: a workspace shows as a header only when several
-// top-level chats share it. The chat tree is built over the whole view first, so a sub-agent
+// any repo). Chats are what a human works on: workspaces and branches never show. The chat tree is built over the whole view first, so a sub-agent
 // always shows under its parent chat, whatever workspace it works in; only a chat whose parent
 // is in the other view (live vs archived) or gone is top-level.
 export type Tree = { projects: any[]; workspaces: any[] };
