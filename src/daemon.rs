@@ -697,7 +697,7 @@ fn create(
         id: random_hex(4),
         name,
         harness,
-        handoff: None,
+        switching: None,
         session,
         model,
         permission_mode,
@@ -766,7 +766,7 @@ fn start(d: &Daemon, mut info: ChatInfo, check: bool) -> Result<ChatInfo, String
         log.extend(lost);
     }
     // The daemon may have restarted while the source runner was shutting down.
-    if let Some(target) = info.handoff.filter(|target| *target != info.harness) {
+    if let Some(target) = info.switching.filter(|target| *target != info.harness) {
         let event = apply_handoff(&mut info, target);
         if log.last() != Some(&event) {
             append(&events, &event);
@@ -848,14 +848,14 @@ fn launch(d: &Daemon, chat: &Chat) {
         id,
         harness,
         session,
-        handoff,
+        switching,
         model,
         permission_mode,
         cwd,
         watch,
         ..
     } = chat.info.clone();
-    let history = (session.is_none() && handoff == Some(harness))
+    let history = (session.is_none() && switching == Some(harness))
         .then(|| crate::handoff::transcript(&chat.log));
     let inbox_rx = Inbox {
         d: d.clone(),
@@ -962,8 +962,8 @@ fn switch_harness(d: &Daemon, id: &str, target: Harness) -> Result<(), String> {
     if c.info.watch || c.info.archived {
         return Err("only active chats managed by Faden can switch harnesses".into());
     }
-    if c.info.handoff.is_some() {
-        if c.info.running || c.info.handoff != Some(target) {
+    if c.info.switching.is_some() {
+        if c.info.running || c.info.switching != Some(target) {
             return Err("a harness switch is already pending".into());
         }
     } else if !HARNESS_SWITCHES
@@ -975,7 +975,7 @@ fn switch_harness(d: &Daemon, id: &str, target: Harness) -> Result<(), String> {
     if c.info.busy || c.info.waiting || c.gate.taken.is_some() {
         return Err("wait for the current turn to finish before switching harnesses".into());
     }
-    c.info.handoff = Some(target);
+    c.info.switching = Some(target);
     if c.info.running {
         c.gate.closed = true;
         c.wake.notify_one();
@@ -994,7 +994,7 @@ fn runner_stopped(d: &Daemon, id: &str, token: &str, error: Option<String>) {
         if c.token != token {
             return; // the chat has already been restarted
         }
-        if let Some(target) = c.info.handoff.filter(|target| *target != c.info.harness) {
+        if let Some(target) = c.info.switching.filter(|target| *target != c.info.harness) {
             launch_handoff(d, c, target);
             save(d.port, &chats);
             let _ = d.changed.send(());
@@ -1078,7 +1078,7 @@ fn enqueue(d: &Daemon, chat: &str, mut turn: Turn) -> Result<(), String> {
             "chat {chat} mirrors a session run elsewhere; it is read-only"
         ));
     }
-    if !c.info.running || (c.gate.closed && c.info.handoff.is_none()) {
+    if !c.info.running || (c.gate.closed && c.info.switching.is_none()) {
         return Err(format!("chat {chat} is not running"));
     }
     if c.queue.turns.len() >= QUEUE {
@@ -1816,11 +1816,11 @@ fn record(d: &Daemon, chat: &str, event: Event) {
             let _ = d.changed.send(());
         }
         Event::SessionStarted { session_id } => {
-            if c.info.session.as_ref() != Some(session_id) || c.info.handoff == Some(c.info.harness)
+            if c.info.session.as_ref() != Some(session_id) || c.info.switching == Some(c.info.harness)
             {
                 c.info.session = Some(session_id.clone());
-                if c.info.handoff == Some(c.info.harness) {
-                    c.info.handoff = None;
+                if c.info.switching == Some(c.info.harness) {
+                    c.info.switching = None;
                 }
                 save_list = true;
             }
@@ -1885,7 +1885,7 @@ fn archive(d: &Daemon, chat: &str) -> Result<(), String> {
     let cwd = {
         let mut chats = d.chats.lock().unwrap();
         let c = chats.get_mut(chat).ok_or(format!("no chat {chat}"))?;
-        if c.info.busy || !c.queue.turns.is_empty() || (c.info.running && c.info.handoff.is_some())
+        if c.info.busy || !c.queue.turns.is_empty() || (c.info.running && c.info.switching.is_some())
         {
             return Err(format!("chat {chat} is working; wait until it is idle"));
         }
@@ -2590,7 +2590,7 @@ mod tests {
             id: id.into(),
             name: id.into(),
             harness: Harness::Claude,
-            handoff: None,
+            switching: None,
             session: None,
             model: None,
             permission_mode: "auto".into(),
@@ -2848,7 +2848,7 @@ mod tests {
             let chats = d.chats.lock().unwrap();
             let c = &chats["switch"];
             assert_eq!(c.info.harness, to);
-            assert_eq!(c.info.handoff, Some(to)); // a failed launch is retryable
+            assert_eq!(c.info.switching, Some(to)); // a failed launch is retryable
             assert_eq!(c.info.session, None);
             assert_eq!(c.info.model, None);
             assert_eq!(c.info.workspace.as_deref(), Some("project"));

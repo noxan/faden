@@ -1,7 +1,7 @@
 export type HarnessSwitch = { from: string; to: string };
 
 type SwitchableChat = {
-  harness: string; handoff?: string; running: boolean;
+  harness: string; switching?: string; running: boolean;
   archived?: boolean; watch?: boolean; busy?: boolean; waiting?: boolean;
 };
 
@@ -15,8 +15,8 @@ export function switchTargets(routes: HarnessSwitch[], harness: string): string[
 
 export function switchActions(routes: HarnessSwitch[], chat: SwitchableChat) {
   if (chat.archived || chat.watch || chat.busy || chat.waiting) return [];
-  if (chat.handoff) {
-    return chat.running ? [] : [{ to: chat.handoff, label: `Retry ${harnessName(chat.handoff)}` }];
+  if (chat.switching) {
+    return chat.running ? [] : [{ to: chat.switching, label: `Retry ${harnessName(chat.switching)}` }];
   }
   return switchTargets(routes, chat.harness).map((to) => ({
     to,

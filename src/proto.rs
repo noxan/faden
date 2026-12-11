@@ -39,7 +39,7 @@ pub struct ChatInfo {
     pub harness: Harness,
     /// Target of an in-progress switch, kept until the new session has its history.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub handoff: Option<Harness>,
+    pub switching: Option<Harness>,
     /// The harness's own session/thread id; known once the harness reports it.
     pub session: Option<String>,
     pub model: Option<String>,

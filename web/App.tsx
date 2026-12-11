@@ -68,12 +68,12 @@ function Nav() {
                 }}
               >
                 {depth > 0 && <span className="branch">└</span>}
-                <Dot state={c.archived || !c.running ? "stopped" : c.waiting ? "waiting" : c.busy || c.handoff ? "working" : "idle"} external={c.watch} />
+                <Dot state={c.archived || !c.running ? "stopped" : c.waiting ? "waiting" : c.busy || c.switching ? "working" : "idle"} external={c.watch} />
                 <span className="label" title={`${c.name}\n${c.cwd}`}>
                   {`${c.name || c.cwd.split("/").pop()} · ${c.harness} · ${c.id}${c.archived ? " (archived)" : c.running ? "" : " (stopped)"}${c.watch ? " (read-only)" : ""}`}
                 </span>
                 {c.workspace && onMain(m.tree, c.workspace) && <span className="tried" title="Tried on main: the main checkout shows this chat's worktree">on main</span>}
-                {!c.busy && !(c.running && c.handoff) && (
+                {!c.busy && !(c.running && c.switching) && (
                   <button
                     className="rm"
                     disabled={!m.up}
@@ -711,7 +711,7 @@ function Compose() {
   const switchAgent = (harness: string) => {
     if (current) send(current.m, { type: "switch_harness", chat: current.id, harness });
   };
-  const agentSelect = info && !info.handoff && targets.length > 0 && (
+  const agentSelect = info && !info.switching && targets.length > 0 && (
     <label className="agent-select">
       Agent
       <select value={info.harness} disabled={!current?.m.up || info.busy || info.waiting} onChange={(e) => switchAgent(e.currentTarget.value)}>
@@ -762,19 +762,19 @@ function Compose() {
       </div>
     );
   }
-  if (info?.handoff || (info && !info.running)) {
+  if (info?.switching || (info && !info.running)) {
     const status = info.running
-      ? `Continuing in ${harnessName(info.handoff)}…`
-      : info.handoff
-        ? `Couldn’t continue in ${harnessName(info.handoff)}.`
+      ? `Continuing in ${harnessName(info.switching)}…`
+      : info.switching
+        ? `Couldn’t continue in ${harnessName(info.switching)}.`
         : `${harnessName(info.harness)} has stopped.`;
     return (
       <div className="banner">
         <span role="status">{status}</span>
         {agentSelect}
-        {info.handoff && !info.running && (
-          <button type="button" disabled={!current?.m.up} onClick={() => switchAgent(info.handoff)}>
-            {`Retry ${harnessName(info.handoff)}`}
+        {info.switching && !info.running && (
+          <button type="button" disabled={!current?.m.up} onClick={() => switchAgent(info.switching)}>
+            {`Retry ${harnessName(info.switching)}`}
           </button>
         )}
       </div>
