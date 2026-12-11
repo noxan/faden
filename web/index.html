@@ -37,16 +37,17 @@
   nav .unsafe { flex-shrink: 0; color: #d80; }
   nav .tried { flex-shrink: 0; font-size: 11px; padding: 0 5px; border: 1px solid #999; border-radius: 8px; color: #999; }
   nav .status-filter { margin: 6px 8px; }
-  nav .chat-status { flex-shrink: 0; margin-left: 6px; font-size: 11px; color: light-dark(#666, #aaa); }
-  nav .chat-status[data-status="in_progress"] { color: light-dark(#905900, #e0b040); }
-  nav .chat-status[data-status="in_review"] { color: light-dark(#6740a0, #b49be0); }
-  nav .chat-status[data-status="done"] { color: light-dark(#267345, #6cc08b); }
   nav .empty-status { color: light-dark(#666, #aaa); cursor: default; }
   .session-status { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 6px 12px; border-bottom: 1px solid light-dark(#ddd, #444); color: light-dark(#666, #aaa); }
   .session-status label { display: flex; align-items: center; gap: 8px; }
   .status-filter, .session-status select { font: inherit; }
   .pr-status a { color: light-dark(#06c, #6cb0ff); }
   .dot { flex-shrink: 0; width: 8px; height: 8px; margin-right: 7px; border: 1.5px solid currentColor; border-radius: 50%; }
+  .dot[data-status="backlog"] { color: #999; }
+  .dot[data-status="in_progress"] { color: light-dark(#c07800, #e0b040); background: conic-gradient(currentColor 50%, transparent 0); }
+  .dot[data-status="in_review"] { color: light-dark(#6740a0, #b49be0); background: conic-gradient(currentColor 75%, transparent 0); }
+  .dot[data-status="done"] { color: light-dark(#267345, #6cc08b); background: currentColor; }
+  .dot[data-status="canceled"] { color: #999; background: linear-gradient(135deg, transparent 45%, currentColor 45% 55%, transparent 55%); }
   .dot.stopped { opacity: 0.35; } .dot.external { border-style: dashed; } .dot.external.working { border-top-color: currentColor; }
   .dot.working { border-top-color: transparent; animation: spin 0.8s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }

@@ -104,7 +104,7 @@ function Nav() {
                 }}
               >
                 {depth > 0 && <span className="branch">└</span>}
-                <Dot state={c.archived || !c.running ? "stopped" : c.waiting ? "waiting" : c.busy || c.switching ? "working" : "idle"} external={c.watch} />
+                <Dot state={c.archived || !c.running ? "stopped" : c.waiting ? "waiting" : c.busy || c.switching ? "working" : "idle"} external={c.watch} status={currentStatus} />
                 <AgentEmoji id={c.id} />
                 <span className="chat-label">
                   <span className="label" title={`${c.name}\n${c.cwd}`}>
@@ -113,7 +113,6 @@ function Nav() {
                   {review && <span className="chat-pr">{`PR #${review.number} · ${PR_STATUS[review.status]}`}</span>}
                 </span>
                 {!c.archived && m.tree.workspaces.some((x: any) => x.id === c.workspace && !x.branch) && <span className="unsafe" title="Runs in the main checkout, not a worktree">⚠</span>}
-                {currentStatus && !review && <span className="chat-status" data-status={currentStatus}>{CHAT_STATUSES[currentStatus]}</span>}
                 {c.workspace && onMain(m.tree, c.workspace) && <span className="tried" title="Tried on main: the main checkout shows this chat's worktree">on main</span>}
                 {!c.busy && !(c.running && c.switching) && (
                   <button
@@ -285,9 +284,10 @@ function AgentEmoji({ id }: { id: string }) {
 }
 
 // The status ring spins during a turn. A dashed ring marks a read-only external session.
-function Dot({ state, external }: { state: string; external?: boolean }) {
-  const label = external ? `${state}, external` : state;
-  return <span className={`dot ${state}${external ? " external" : ""}`} role="img" aria-label={label} title={label} />;
+// Run state is the ring's motion; work status is its colour and fill.
+function Dot({ state, external, status }: { state: string; external?: boolean; status?: ChatStatus }) {
+  const label = [state, status && CHAT_STATUSES[status], external && "external"].filter(Boolean).join(", ");
+  return <span className={`dot ${state}${external ? " external" : ""}`} data-status={status} role="img" aria-label={label} title={label} />;
 }
 
 // The whole input, never cut off: the human must see what they allow.
