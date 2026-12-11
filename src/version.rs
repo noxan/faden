@@ -53,19 +53,25 @@ fn branches(source: &Path) -> Vec<String> {
 }
 
 /// Pull the build's checkout and rebuild this binary. `Ok(true)`: a newer binary is in place.
-/// Only a clean checkout on its default branch: a dev worktree is left alone.
+/// Only a clean checkout on its default branch: a dev worktree, or main while a chat is tried
+/// on it (detached), is left alone; once the try is undone, main's build comes back.
 pub fn update() -> Result<bool, String> {
     let source = Path::new(env!("CARGO_MANIFEST_DIR"));
-    checkout(source).ok_or("no source checkout")?;
-    let branch = git(source, &["symbolic-ref", "-q", "--short", "HEAD"])?;
-    if !branches(source).contains(&branch) {
+    if checkout(source).is_none() {
+        return Ok(false);
+    }
+    let on_default = git(source, &["symbolic-ref", "-q", "--short", "HEAD"])
+        .is_ok_and(|branch| branches(source).contains(&branch));
+    if !on_default {
         return Ok(false);
     }
     if !git(source, &["status", "--porcelain"])?.is_empty() {
         return Ok(false);
     }
+    // shortcut: a try landing between these checks and the pull races it; lock with the tree if seen.
     git(source, &["pull", "--ff-only", "--quiet"])?;
-    if git(source, &["rev-parse", "--short=7", "HEAD"])? == COMMIT {
+    let head = git(source, &["rev-parse", "--short=7", "HEAD"])?;
+    if head == COMMIT {
         return Ok(false);
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -80,7 +86,9 @@ pub fn update() -> Result<bool, String> {
     if !status.success() {
         return Err(format!("cargo build: {status}"));
     }
-    Ok(true)
+    // A try (or commit) during the build mixed sources: no restart; the next tick rebuilds.
+    Ok(git(source, &["rev-parse", "--short=7", "HEAD"])? == head
+        && git(source, &["status", "--porcelain"])?.is_empty())
 }
 
 #[cfg(test)]
