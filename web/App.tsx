@@ -6,6 +6,7 @@ import { group } from "./group";
 import { slash, suggest, type Suggestion } from "./slash";
 import { away, onMain, sidebar, tryActions } from "./sidebar";
 import { type Ev, type Usage, PAGE, editOutbox, getVersion, isOpen, machines, open, outbox, post, restore, s, send, showSettings, subscribe } from "./store";
+import { versionStatus } from "./version";
 
 // Only components here, so Fast Refresh swaps edits in place and keeps their state.
 
@@ -607,6 +608,9 @@ function Settings() {
   const [machine, setMachine] = useState(0);
   const [font, setFont] = useState(localStorage.getItem("faden.font") ?? "");
   const [path, setPath] = useState("~/workspace/");
+  useEffect(() => {
+    machines.filter((m) => m.up).forEach((m) => send(m, { type: "list" }));
+  }, []);
   const submit = (ev: FormEvent) => (ev.preventDefault(), send(machines[machine], { type: "add_repo", path: path.trim() }));
   return (
     <div id="settings">
@@ -634,6 +638,12 @@ function Settings() {
         <input placeholder="~/workspace/project" required value={path} onChange={(e) => setPath(e.target.value)} />
         <button disabled={!machines[machine].up}>Add project</button>
       </form>
+      <h3>Machines</h3>
+      {machines.map((m) => (
+        <div className="usage" key={m.name}>
+          {m.name}{m.version && ` · ${m.version.version}`}{" · "}{versionStatus(m.up, m.version)}
+        </div>
+      ))}
       <h3>Usage</h3>
       {machines.map((m) =>
         ["claude", "codex"].map((harness) => (

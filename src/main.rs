@@ -11,13 +11,14 @@ mod proto;
 mod remote;
 mod tree;
 mod trial;
+mod version;
 
 use clap::{Parser, Subcommand};
 use proto::Harness;
 use std::path::PathBuf;
 
 #[derive(Parser)]
-#[command(about = "Faden: run coding agents on your machines, together")]
+#[command(about = "Faden: run coding agents on your machines, together", version = version::VERSION)]
 struct Cli {
     /// Daemon port.
     #[arg(long, global = true, default_value_t = daemon::PORT)]

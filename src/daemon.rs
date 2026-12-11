@@ -2214,7 +2214,12 @@ fn list(d: &Daemon) -> ServerMsg {
         .collect();
     let tree = d.tree.lock().unwrap().clone();
     let usage = d.usage.lock().unwrap().clone();
-    ServerMsg::Chats { chats, tree, usage }
+    ServerMsg::Chats {
+        chats,
+        tree,
+        usage,
+        version: Some(crate::version::current()),
+    }
 }
 
 fn tree_path(port: u16) -> PathBuf {
