@@ -39,7 +39,6 @@
   nav .tried { flex-shrink: 0; margin-left: 6px; font-size: 11px; padding: 0 5px; border: 1px solid #999; border-radius: 8px; color: #999; }
   nav .status-filter { margin: 6px 8px; }
   nav .empty-status { color: light-dark(#666, #aaa); cursor: default; }
-  .status-filter { font: inherit; }
   .dot { flex-shrink: 0; width: 8px; height: 8px; margin-right: 7px; border: 1.5px solid currentColor; border-radius: 50%; }
   .dot[data-status="backlog"] { color: #999; }
   .dot[data-status="in_progress"] { color: light-dark(#c07800, #e0b040); background: conic-gradient(currentColor 50%, transparent 0); }
@@ -91,14 +90,13 @@
   form { display: flex; } input, textarea { flex: 1; padding: 10px; font: inherit; }
   input, textarea { background: Canvas; color: CanvasText; } /* dark field bg otherwise clashes with the bare buttons beside it */ textarea { resize: none; }
   /* dark only: restyling these drops their native look, which light mode keeps */
-  @media (prefers-color-scheme: dark) { select, button { background: Canvas; border: 1px solid #555; border-radius: 4px; padding: 2px 8px; } }
+  @media (prefers-color-scheme: dark) { button { background: Canvas; border: 1px solid #555; border-radius: 4px; padding: 2px 8px; } }
   #chats { flex: 1; overflow: auto; min-height: 0; } /* only the list scrolls; top and bottom items stay put */
   .view { border: none; border-top: 1px solid light-dark(#ddd, #444); background: none; padding: 6px 8px; text-align: left; cursor: pointer; color: light-dark(#666, #aaa); font: inherit; }
   #chats .view { border-top: none; border-bottom: 1px solid light-dark(#ddd, #444); width: 100%; }
   .banner { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; border-top: 1px solid light-dark(#ddd, #444); color: light-dark(#666, #aaa); }
   .banner .secondary { border: none; background: none; color: light-dark(#06c, #6af); cursor: pointer; font: inherit; }
   .agent-select { display: flex; flex: none; align-items: center; gap: 6px; padding: 0 8px; }
-  .agent-select select { font: inherit; }
   main > form { border-top: 1px solid light-dark(#ddd, #444); align-items: center; } #message { min-width: 0; border: 0; outline: none; }
   #attach { width: 40px; font-size: 18px; border: none; background: none; cursor: pointer; }
   #stop { width: 40px; font-size: 14px; border: none; background: none; cursor: pointer; }
@@ -117,7 +115,7 @@
   #settings input { padding: 4px; min-width: 0; flex: 1; }
   .md { white-space: normal; } .md > * { margin: 4px 0; } .md pre { background: light-dark(#f6f6f6, #222); padding: 8px; overflow: auto; }
   .md code, pre { font: 13px ui-monospace, Menlo, monospace; }
-  select, button { font: inherit; } .md table { border-collapse: collapse; } .md td, .md th { border: 1px solid light-dark(#ddd, #444); padding: 2px 6px; }
+  button { font: inherit; } .md table { border-collapse: collapse; } .md td, .md th { border: 1px solid light-dark(#ddd, #444); padding: 2px 6px; }
   .file-preview { box-sizing: border-box; width: min(900px, calc(100vw - 32px)); max-height: calc(100vh - 32px); padding: 16px; border: 1px solid light-dark(#ccc, #444); border-radius: 6px; }
   .file-preview::backdrop { background: #0005; }
   .file-preview header { display: flex; align-items: center; gap: 12px; }
