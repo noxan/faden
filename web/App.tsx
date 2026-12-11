@@ -924,7 +924,8 @@ export function App() {
   // ⌘B tries the open chat's worktree on main, and undoes that when pressed again. ⌘B, as no Ardia menu item uses B (⌘R is reload, ⌘E Use Selection for Find).
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (!e.metaKey || e.shiftKey || e.key !== "b") return;
+      // Held keys auto-repeat: each repeat would toggle try/undo again, reloading main's UI each time.
+      if (!e.metaKey || e.shiftKey || e.repeat || e.key !== "b") return;
       const m = s.current?.m;
       const chat = m?.list.find((c: any) => c.id === s.current!.id);
       const w = m?.tree.workspaces.find((x: any) => x.id === chat?.workspace);
