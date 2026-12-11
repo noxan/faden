@@ -261,11 +261,12 @@ const PR_STATUS = {
   closed: "Closed",
 };
 
-// A subtle glyph for a todo's status or a sub-agent's state.
-const ICONS: Record<string, string> = {
-  open: "○", running: "◐", working: "◐", waiting: "◷", idle: "◷", done: "✓", archived: "✓", stopped: "■",
+// A todo's status or a sub-agent's state, drawn with the sidebar's Dot.
+const ICONS: Record<string, [string, ChatStatus?]> = {
+  open: ["idle"], running: ["working"], working: ["working"], waiting: ["waiting"], idle: ["idle"],
+  done: ["idle", "done"], archived: ["stopped", "done"], stopped: ["stopped"],
 };
-const Icon = ({ s }: { s: string }) => <span className="icon" aria-hidden>{ICONS[s] ?? "·"}</span>;
+const Icon = ({ s }: { s: string }) => <Dot state={(ICONS[s] ?? ["idle"])[0]} status={ICONS[s]?.[1]} />;
 
 const AGENT_EMOJIS = [
   "🦊", "🐙", "🦉", "🐝", "🦦", "🐢", "🦋", "🐳",
@@ -285,11 +286,21 @@ function AgentEmoji({ id }: { id: string }) {
   return <span className="agent-emoji" aria-hidden="true">{AGENT_EMOJIS[(hash >>> 0) % AGENT_EMOJIS.length]}</span>;
 }
 
-// The status ring spins during a turn. A dashed ring marks a read-only external session.
+// The status ring breathes during a turn and glows while it waits on a human. A dashed ring marks a read-only external session.
 // Run state is the ring's motion; work status is its colour and fill.
 function Dot({ state, external, status }: { state: string; external?: boolean; status?: ChatStatus }) {
   const label = [state, status && CHAT_STATUSES[status], external && "external"].filter(Boolean).join(", ");
-  return <span className={`dot ${state}${external ? " external" : ""}`} data-status={status} role="img" aria-label={label} title={label} />;
+  return (
+    <svg className={`dot ${state}${external ? " external" : ""}`} data-status={status} viewBox="0 0 16 16" role="img" aria-label={label}>
+      <title>{label}</title>
+      {state === "waiting" && <circle className="ripple" cx="8" cy="8" r="6.5" />}
+      <circle className="ring" cx="8" cy="8" r="6.5" />
+      {status === "in_progress" && <path className="fill" d="M8 8V3.5A4.5 4.5 0 0 1 8 12.5Z" />}
+      {status === "in_review" && <path className="fill" d="M8 8V3.5A4.5 4.5 0 1 1 3.5 8Z" />}
+      {status === "done" && <><circle className="fill" cx="8" cy="8" r="7.5" /><path className="mark" d="M5 8.2l2 2 4-4.4" /></>}
+      {status === "canceled" && <path className="cross" d="M5.6 5.6l4.8 4.8M10.4 5.6l-4.8 4.8" />}
+    </svg>
+  );
 }
 
 // The whole input, never cut off: the human must see what they allow.
