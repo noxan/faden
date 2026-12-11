@@ -553,6 +553,7 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
             .err()
             .map(error),
         ClientMsg::Archive { chat } => Some(archive(d, &chat).map_or_else(error, |_| list(d))),
+        ClientMsg::Detach { chat } => Some(detach_chat(d, &chat).map_or_else(error, |_| list(d))),
         ClientMsg::Try { workspace } => {
             Some(try_on_main(d, &workspace, false).map_or_else(error, |_| list(d)))
         }
@@ -1828,6 +1829,35 @@ fn archive(d: &Daemon, chat: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Make a sub-agent top-level; `notify_parent` and the sub-agent limits read `parent` live.
+fn detach_chat(d: &Daemon, chat: &str) -> Result<(), String> {
+    let (parent, ws) = {
+        let mut chats = d.chats.lock().unwrap();
+        let c = chats.get_mut(chat).ok_or(format!("no chat {chat}"))?;
+        // `discover` would put a mirror's parent right back.
+        if c.info.watch {
+            return Err(format!("chat {chat} mirrors a session run elsewhere"));
+        }
+        let parent = c.info.parent.take();
+        let parent = parent.ok_or(format!("chat {chat} has no parent"))?;
+        let ws = c.info.workspace.clone();
+        save(d.port, &chats);
+        (parent, ws)
+    };
+    let mut tree = d.tree.lock().unwrap();
+    if let Some(w) = tree
+        .workspaces
+        .iter_mut()
+        .find(|w| Some(&w.id) == ws.as_ref() && w.parent_chat.as_ref() == Some(&parent))
+    {
+        w.parent_chat = None;
+        save_tree(d.port, &tree);
+    }
+    drop(tree);
+    let _ = d.changed.send(());
+    Ok(())
+}
+
 /// Start the chat afresh from its saved log; subscribers of the old entry must subscribe again.
 /// Only once its terminal has closed: two harnesses on one session would trample each other.
 /// End the terminal `claude` of a mirrored session and wait until its mirror stops, so the chat
@@ -2409,6 +2439,60 @@ mod tests {
                 .unwrap_err()
                 .contains("max_subagents")
         );
+    }
+
+    #[test]
+    fn detach_frees_the_parent() {
+        let d = Daemon {
+            chats: Default::default(),
+            tree: Default::default(),
+            token: Default::default(),
+            settings: Default::default(),
+            port: 0,
+            changed: broadcast::channel(1).0,
+            usage: Default::default(),
+        };
+        for mut i in [info("root", None, true), info("kid", Some("root"), true)] {
+            i.workspace = Some(i.id.clone());
+            let chat = Chat {
+                info: i.clone(),
+                log: vec![],
+                live: broadcast::channel(1).0,
+                wake: Default::default(),
+                gate: Gate::default(),
+                queue: Queue::default(),
+                approvals: HashMap::new(),
+                token: String::new(),
+            };
+            d.chats.lock().unwrap().insert(i.id, chat);
+        }
+        d.tree.lock().unwrap().workspaces = vec![Workspace {
+            id: "kid".into(),
+            project: "p".into(),
+            name: "kid".into(),
+            branch: Some("kid".into()),
+            path: "/kid".into(),
+            parent_chat: Some("root".into()),
+            trial: None,
+        }];
+        let one = Settings {
+            max_subagents: 1,
+            ..Default::default()
+        };
+        let may_spawn = || {
+            let chats = d.chats.lock().unwrap();
+            let infos = chats.iter().map(|(k, c)| (k.as_str(), &c.info)).collect();
+            check_spawn(&infos, "root", Harness::Claude, &one)
+        };
+        assert!(may_spawn().is_err());
+        detach_chat(&d, "kid").unwrap();
+        assert_eq!(d.chats.lock().unwrap()["kid"].info.parent, None);
+        assert_eq!(d.tree.lock().unwrap().workspaces[0].parent_chat, None);
+        assert_eq!(may_spawn(), Ok(()));
+        let refused = notify_parent(&d, "kid", "done", true, false).unwrap_err();
+        assert!(refused.contains("no parent"));
+        assert!(detach_chat(&d, "kid").is_err());
+        assert!(detach_chat(&d, "nope").is_err());
     }
 
     #[test]

@@ -133,6 +133,16 @@ pub async fn rm(port: u16, chat: String) -> anyhow::Result<()> {
     }
 }
 
+/// Make a sub-agent top-level.
+pub async fn detach(port: u16, chat: String) -> anyhow::Result<()> {
+    let mut conn = Conn::open(port, false).await?;
+    conn.send(ClientMsg::Detach { chat }).await?;
+    match conn.recv().await? {
+        ServerMsg::Error { message } => bail!(message),
+        _ => Ok(()),
+    }
+}
+
 /// Try a chat's workspace on its project's main checkout, or with `undo` put main back.
 pub async fn try_on_main(port: u16, chat: String, undo: bool) -> anyhow::Result<()> {
     let mut conn = Conn::open(port, false).await?;

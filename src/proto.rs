@@ -173,6 +173,10 @@ pub enum ClientMsg {
     Archive {
         chat: String,
     },
+    /// Make a sub-agent top-level: it keeps everything but stops reporting to its parent.
+    Detach {
+        chat: String,
+    },
     /// A worktree workspace: show its exact state on its project's main checkout (again, to
     /// refresh). The project's main workspace: put main back as it was.
     Try {

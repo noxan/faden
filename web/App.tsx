@@ -47,6 +47,7 @@ function Nav() {
                 onContextMenu={(e) => {
                   const w = m.tree.workspaces.find((x: any) => x.id === c.workspace);
                   const items: [string, () => void][] = (w ? tryActions(m.tree, w) : []).map((t) => [t.label, () => send(m, { type: "try", workspace: t.id })]);
+                  if (c.parent && !c.watch) items.push(["Make top-level", () => send(m, { type: "detach", chat: c.id })]);
                   if (w?.branch) items.push(["Delete worktree", () => {
                     const q = `Delete ${w.name}'s worktree and branch? Its chats are archived; unmerged commits are lost. Uncommitted changes block this.`;
                     if (confirm(q)) send(m, { type: "delete_workspace", workspace: w.id });
