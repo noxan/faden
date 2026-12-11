@@ -2128,8 +2128,39 @@ pub fn set_todos(d: &Daemon, chat: &str, items: Value) -> Result<String, String>
         save_queue(&queue_path(d.port, chat), &c.queue);
         return Err(stale_todos(&c.info.todos));
     }
+    let live: Vec<&ChatInfo> = chats
+        .values()
+        .map(|c| &c.info)
+        .filter(|i| i.parent.as_deref() == Some(chat) && i.running && !i.archived)
+        .collect();
+    let warn = crowded(&items, &live);
     write_todos(d, &mut chats, chat, items, None);
-    Ok(format!("saved {n} items"))
+    Ok(format!("saved {n} items{warn}"))
+}
+
+/// A soft warning for tasks with more than one running sub-agent; never blocks the write.
+fn crowded(items: &[Todo], live: &[&ChatInfo]) -> String {
+    let named = |i: &ChatInfo, a: &str| {
+        i.id == a || i.name == a || i.cwd.file_name().is_some_and(|f| f == a)
+    };
+    let mut out = String::new();
+    for t in items {
+        let on: Vec<&str> = t
+            .agents
+            .iter()
+            .filter(|a| live.iter().any(|i| named(i, a)))
+            .map(String::as_str)
+            .collect();
+        if on.len() > 1 {
+            out += &format!(
+                "\nnote: {:?} has {} running agents ({}); keep at most one running per task.",
+                t.title,
+                on.len(),
+                on.join(", ")
+            );
+        }
+    }
+    out
 }
 
 /// The refusal of an agent write that would overwrite a human's edit.
@@ -4575,6 +4606,25 @@ mod tests {
         let mut old = info("a", None, true);
         old.archived = true;
         assert!(!revive(old).running);
+    }
+
+    #[test]
+    fn crowded_tasks_get_a_soft_warning() {
+        let todo = |agents: &[&str]| Todo {
+            title: "WP5 transport".into(),
+            status: crate::event::TodoStatus::Running,
+            agents: agents.iter().map(|a| a.to_string()).collect(),
+            note: None,
+        };
+        let mut a = info("c1", Some("p"), true);
+        a.name = "transport-choice".into();
+        let b = info("c2", Some("p"), true);
+        let live = [&a, &b];
+        assert_eq!(crowded(&[todo(&["transport-choice", "gone"])], &live), "");
+        assert_eq!(
+            crowded(&[todo(&["transport-choice", "c2"])], &live),
+            "\nnote: \"WP5 transport\" has 2 running agents (transport-choice, c2); keep at most one running per task."
+        );
     }
 
     fn temp(name: &str) -> PathBuf {
