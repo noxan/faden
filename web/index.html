@@ -87,7 +87,7 @@
   .task { color: light-dark(#666, #aaa); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   button.link { border: 0; background: none; padding: 0; font: inherit; color: light-dark(#06c, #6af); cursor: pointer; text-decoration: underline; }
   .error { color: light-dark(#c00, #f66); } .end { margin-bottom: 4px; } .working { color: light-dark(#b07800, #e0b040); font-family: monospace; }
-  form { display: flex; } input, textarea { flex: 1; padding: 10px; font: inherit; }
+  form { display: flex; } input:not([type=checkbox]), textarea { flex: 1; padding: 10px; font: inherit; }
   input, textarea { background: Canvas; color: CanvasText; } /* dark field bg otherwise clashes with the bare buttons beside it */ textarea { resize: none; }
   /* dark only: restyling these drops their native look, which light mode keeps */
   #chats { flex: 1; overflow: auto; min-height: 0; } /* only the list scrolls; top and bottom items stay put */
@@ -106,7 +106,7 @@
   #files { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px 8px; }
   .file { background: light-dark(#eee, #333); border-radius: 4px; padding: 2px 4px 2px 8px; }
   .file button { border: none; background: none; cursor: pointer; }
-  #new { flex-wrap: wrap; gap: 4px; padding: 8px; border-bottom: 1px solid light-dark(#ddd, #444); }
+  #new { flex-wrap: wrap; align-items: center; gap: 4px; padding: 8px; border-bottom: 1px solid light-dark(#ddd, #444); }
   #new input:not([type]) { padding: 4px; min-width: 0; }
   #new #branch { flex: 1 1 100%; }
   #settings { padding: 0 16px; overflow: auto; } #settings label { display: block; margin-bottom: 12px; }

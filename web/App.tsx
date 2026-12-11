@@ -755,7 +755,7 @@ function NewChat() {
         <option>codex</option>
       </select>
       <button disabled={!machines[machine].up || !project || (noTree && !main)}>New chat</button>
-      <button type="button" id="more" aria-label="More options" title="More options" onClick={() => setMore(!more)}>{more ? "˄" : "˅"}</button>
+      <button type="button" aria-label="More options" aria-expanded={more} title="More options" onClick={() => setMore(!more)}>{more ? "▴" : "▾"}</button>
       {more && <label id="branch"><input type="checkbox" checked={noTree} onChange={(e) => setNoTree(e.target.checked)} /> disable worktree</label>}
     </form>
   );
