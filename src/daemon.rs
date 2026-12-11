@@ -2469,6 +2469,8 @@ fn unarchive(d: &Daemon, chat: &str) -> Result<(), String> {
     // Archiving dropped a clean sub-agent worktree: bring it back, on its branch if that survived.
     if !info.cwd.is_dir() {
         revive_worktree(d, &info)?;
+        // Placed while the folder was gone, it sat in the repo's main workspace.
+        info.workspace = place(d, &info.cwd, info.parent.as_deref());
     }
     info.archived = false;
     info.running = true;
