@@ -23,9 +23,6 @@ pub struct Project {
     pub id: String,
     pub name: String,
     pub repos: Vec<String>,
-    /// The user's GitHub page for it, overriding its repo's origin.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub github: Option<String>,
 }
 
 /// One folder on one branch; `main` is the repo's own checkout (branch `None`).
@@ -97,7 +94,6 @@ impl Tree {
             id: project.clone(),
             name: folder_name(repo),
             repos: vec![repo_id],
-            github: None,
         });
         self.workspaces.push(Workspace {
             id: new_id(),

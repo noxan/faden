@@ -182,11 +182,6 @@ pub enum ClientMsg {
     AddRepo {
         path: PathBuf,
     },
-    /// Override `project`'s GitHub page; `None` = back to its origin's.
-    SetGithub {
-        project: String,
-        url: Option<String>,
-    },
     /// A new branch `name` in a fresh worktree of `project`, with a chat started in it.
     NewWorkspace {
         project: String,

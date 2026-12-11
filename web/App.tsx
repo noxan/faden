@@ -806,9 +806,8 @@ setPageFont(localStorage.getItem("faden.font") ?? "");
 const setEmojis = (on: boolean) => document.body.classList.toggle("no-emoji", !on);
 setEmojis(localStorage.getItem("faden.emoji") === "on");
 
-// The project's GitHub page: the user's override, else its repo's origin.
-const githubOf = (m: Machine, p: any): string | undefined => p.github ?? originOf(m, p);
-const originOf = (m: Machine, p: any): string | undefined => m.tree.repos?.find((r: any) => p.repos.includes(r.id))?.github;
+// The project's GitHub page, from its repo's origin remote.
+const githubOf = (m: Machine, p: any): string | undefined => m.tree.repos?.find((r: any) => p.repos.includes(r.id))?.github;
 
 function Settings() {
   const [machine, setMachine] = useState(0);
@@ -860,18 +859,9 @@ function Settings() {
       <h3>Projects</h3>
       {machines.map((m) =>
         m.tree.projects.map((p) => (
-          <label className="usage" key={m.name + p.id}>
-            {machines.length > 1 && `${m.name}: `}{p.name}{" "}
-            <input
-              key={p.github ?? ""}
-              type="url"
-              placeholder={originOf(m, p) ?? "GitHub link"}
-              defaultValue={p.github ?? ""}
-              disabled={!m.up}
-              onBlur={(e) => e.target.value.trim() !== (p.github ?? "") && send(m, { type: "set_github", project: p.id, url: e.target.value.trim() || null })}
-              onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
-            />
-          </label>
+          <div className="usage" key={m.name + p.id}>
+            {machines.length > 1 && `${m.name}: `}{p.name}{" · "}{githubOf(m, p) ?? "no GitHub remote"}
+          </div>
         )),
       )}
       <h3>Machines</h3>

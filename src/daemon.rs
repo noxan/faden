@@ -493,9 +493,6 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
         ),
         ClientMsg::List => Some(list(d)),
         ClientMsg::AddRepo { path } => Some(add_repo(d, &path).map_or_else(error, |_| list(d))),
-        ClientMsg::SetGithub { project, url } => {
-            Some(set_github(d, &project, url).map_or_else(error, |_| list(d)))
-        }
         ClientMsg::NewWorkspace {
             project,
             name,
@@ -1532,28 +1529,6 @@ fn place(d: &Daemon, cwd: &Path, parent: Option<&str>) -> Option<String> {
         save_tree(d.port, &tree);
     }
     ws
-}
-
-fn set_github(d: &Daemon, project: &str, url: Option<String>) -> Result<(), String> {
-    let mut tree = d.tree.lock().unwrap();
-    let p = tree
-        .projects
-        .iter_mut()
-        .find(|p| p.id == project)
-        .ok_or(format!("no project {project}"))?;
-    let url = url.map(|u| u.trim().to_string()).filter(|u| !u.is_empty());
-    // It becomes a link: no `javascript:` and the like.
-    if url
-        .as_ref()
-        .is_some_and(|u| !u.starts_with("https://") && !u.starts_with("http://"))
-    {
-        return Err("GitHub link must start with https://".into());
-    }
-    p.github = url;
-    save_tree(d.port, &tree);
-    drop(tree);
-    let _ = d.changed.send(());
-    Ok(())
 }
 
 /// Add the repo at `path` (any folder in it) as a one-repo project.
