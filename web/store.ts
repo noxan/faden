@@ -4,6 +4,7 @@
 import type { Tree } from "./sidebar";
 import type { HarnessSwitch } from "./handoff";
 import type { DaemonVersion } from "./version";
+import { TYPING_MS, type Me, type Present } from "./people";
 
 export type Ev = { type: string; [k: string]: any };
 type Chat = { first: number | null; evs: Ev[] };
@@ -21,6 +22,11 @@ export type Machine = {
   harnessSwitches: HarnessSwitch[];
   pullRequests: Record<string, PullRequestLookup>;
   tree: Tree; // repos' projects and workspaces, to group `list` by
+  me: Me; // who this connection is; null = the owner
+  owner: string; // the owner's name
+  members: { name: string; role: string; scope: Record<string, string> }[]; // owner only
+  online: Present[];
+  typing: Record<string, Record<string, number>>; // chat → name → when last seen typing
   // chat id → { first: seq of evs[0], evs }; older pages load on demand
   chats: Record<string, Chat>;
 };
@@ -37,7 +43,7 @@ const params = new URLSearchParams(location.hash.slice(1));
 const spec = params.get("d") ?? `local:${params.get("port") ?? 7777}:${params.get("token")}`;
 export const machines: Machine[] = spec.split(",").map((entry) => {
   const [name, port, token] = entry.split(":");
-  return { name, port, token, ws: null, up: false, list: [], usage: [], pullRequests: {}, version: null, harnessSwitches: [], tree: { projects: [], workspaces: [] }, chats: {} };
+  return { name, port, token, ws: null, up: false, list: [], usage: [], pullRequests: {}, version: null, harnessSwitches: [], tree: { projects: [], workspaces: [] }, chats: {}, me: null, owner: "", members: [], online: [], typing: {} };
 });
 export const PAGE = 100;
 
@@ -202,7 +208,16 @@ function onMessage(m: Machine, msg: any) {
     m.harnessSwitches = msg.harness_switches ?? [];
     m.pullRequests = msg.pull_requests ?? {};
     m.tree = { repos: msg.repos ?? [], projects: msg.projects ?? [], workspaces: msg.workspaces ?? [] };
+    m.me = msg.me ?? null;
+    m.owner = msg.owner ?? "";
+    m.members = msg.members ?? [];
+    m.online = msg.online ?? [];
   }
+  if (msg.type === "typing") {
+    (m.typing[msg.chat] ??= {})[msg.name] = Date.now();
+    setTimeout(bump, TYPING_MS + 100); // let the line expire
+  }
+  if (msg.type === "member_added") prompt(`Link for ${msg.name} (shown once):`, `${location.origin}/#d=${msg.name.replace(/ /g, "-")}:${m.port}:${msg.token}`);
   if (msg.type === "created") {
     send(m, { type: "list" });
     open(m, msg.chat.id);
@@ -228,4 +243,12 @@ function onMessage(m: Machine, msg: any) {
     }
   }
   bump();
+}
+
+// Tell the others we're typing, at most every 2 s.
+let typedAt = 0;
+export function typing(m: Machine, chat: string) {
+  if (m.me?.role === "watch" || Date.now() - typedAt < 2000) return;
+  typedAt = Date.now();
+  send(m, { type: "typing", chat });
 }

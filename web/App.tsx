@@ -6,7 +6,8 @@ import { group } from "./group";
 import { harnessName, switchActions, switchTargets } from "./handoff";
 import { slash, suggest, type Suggestion } from "./slash";
 import { away, CHAT_STATUSES, type ChatStatus, effectiveStatus, onMain, sidebar, tryActions } from "./sidebar";
-import { type Ev, type Machine, type Usage, PAGE, closePreview, editOutbox, getVersion, isOpen, machines, open, outbox, post, previewFile, restore, s, send, showSettings, subscribe } from "./store";
+import { type Ev, type Machine, type Usage, PAGE, closePreview, editOutbox, getVersion, isOpen, machines, open, outbox, post, previewFile, restore, s, send, showSettings, subscribe, typing } from "./store";
+import { mayTouch, presence, scopeLabel, shareScopes } from "./people";
 import { versionStatus } from "./version";
 
 // Only components here, so Fast Refresh swaps edits in place and keeps their state.
@@ -423,7 +424,7 @@ function Report({ e, pending }: { e: Ev; pending?: boolean }) {
 const Event = memo(function Event({ e, allowed, offline }: { e: Ev; allowed?: boolean; offline?: boolean }) {
   switch (e.type) {
     case "approval_requested": return <Approval e={e} allowed={allowed} offline={offline} />;
-    case "user": return e.from ? <Report e={e} /> : <div className="user">{e.text}</div>;
+    case "user": return e.from ? <Report e={e} /> : <div className="user">{e.by && <b className="by">{e.by}</b>}{e.text}</div>;
     // Agent output is untrusted: markdown only through DOMPurify, everything else as plain text.
     case "text":
       return <div className="md" dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(chatMarkdown.parse(e.text, { async: false })) }} />;
@@ -446,15 +447,16 @@ const Event = memo(function Event({ e, allowed, offline }: { e: Ev; allowed?: bo
 });
 
 // A message waiting for its turn: edit it (it won't start meanwhile) or delete it.
-function Queued(p: { text: string; label: string; hold: () => void; save: (t: string | null) => void; remove: () => void }) {
+function Queued(p: { text: string; label: string; by?: string; fixed?: boolean; hold: () => void; save: (t: string | null) => void; remove: () => void }) {
   const [draft, setDraft] = useState<string | null>(null);
   if (draft === null)
     return (
       <div className="user pending">
+        {p.by && <b className="by">{p.by}</b>}
         {p.text}
         <span className="tag">{` (${p.label})`}</span>
-        <button className="act" onClick={() => (p.hold(), setDraft(p.text))}>edit</button>
-        <button className="act" onClick={p.remove}>delete</button>
+        {!p.fixed && <button className="act" onClick={() => (p.hold(), setDraft(p.text))}>edit</button>}
+        {!p.fixed && <button className="act" onClick={p.remove}>delete</button>}
       </div>
     );
   const done = (t: string | null) => (p.save(t), setDraft(null));
@@ -465,6 +467,13 @@ function Queued(p: { text: string; label: string; hold: () => void; save: (t: st
       <button type="button" onClick={() => done(null)}>Cancel</button>
     </form>
   );
+}
+
+// Who else is connected, and who is typing in this chat.
+function People() {
+  const c = s.current;
+  const line = c && presence(c.m.online, c.m.typing[c.id] ?? {}, c.m.me?.name ?? c.m.owner, Date.now());
+  return line ? <div id="people">{line}</div> : null;
 }
 
 // Tool calls stay collapsed; <details> keeps its open state while the run grows.
@@ -515,6 +524,7 @@ function TextInput(p: { value: string; placeholder?: string; save: (t: string) =
 function Board() {
   const [shown, setShown] = useState(localStorage.getItem("faden.board") === "open");
   const [editing, setEditing] = useState<string | null>(null); // the title being renamed
+  const [assigning, setAssigning] = useState<string | null>(null); // the title whose agents are being edited
   if (!s.current) return null;
   const { m, id } = s.current;
   const rows = board(m.chats[id]?.evs ?? [], m.list, id);
@@ -561,14 +571,27 @@ function Board() {
                 )}
                 {t.note && <span className="note">{` · ${t.note}`}</span>}
               </td>
-              <td>{t.sub ? name(t.sub.id) : (t.agent ?? "—")}</td>
+              <td>
+                {assigning === t.title ? (
+                  <TextInput
+                    value={(t.agents ?? []).join(", ")}
+                    close={() => setAssigning(null)}
+                    save={(v) => edit({ kind: "assign", title: t.title, agents: v.split(",").map((a) => a.trim()).filter(Boolean) })}
+                  />
+                ) : (
+                  <>
+                    {t.who.length ? t.who.map((a, j) => <Fragment key={j}>{j > 0 && ", "}{a.sub ? name(a.sub.id) : a.name}</Fragment>) : "—"}
+                    {editable && <button className="text del" title="Assign agents (names or chat ids, comma-separated)" onClick={() => setAssigning(t.title)}> ✎</button>}
+                  </>
+                )}
+              </td>
               <td>
                 <button className="text" disabled={!editable} title="Click for the next status" onClick={() => edit({ kind: "status", title: t.title, to: nextStatus(t.status) })}>
                   <Icon s={t.status} />
                   {t.status}
                 </button>
                 {editable && <button className="text del" title="Delete" onClick={() => edit({ kind: "delete", title: t.title })}> ×</button>}
-                {t.sub?.attention && <button className="text" onClick={() => showReport(t.sub!.id)}><b> · needs you</b></button>}
+                {t.needs && <button className="text" onClick={() => showReport(t.needs!.id)}><b> · needs you</b></button>}
               </td>
             </tr>
           ))}
@@ -674,7 +697,7 @@ function Log() {
       )}
       {c &&
         group(c.evs, c.first!).map((it) =>
-          it.tools ? <Tools key={it.key} evs={it.evs} /> : <Event key={it.key} e={it.evs[0]} allowed={outcomes.get(it.evs[0].id)} offline={!s.current!.m.up} />,
+          it.tools ? <Tools key={it.key} evs={it.evs} /> : <Event key={it.key} e={it.evs[0]} allowed={outcomes.get(it.evs[0].id)} offline={!s.current!.m.up || s.current!.m.me?.role === "watch"} />,
         )}
       {busy && !c!.evs.some((e) => e.type === "approval_requested" && e.tool === "AskUserQuestion" && !outcomes.has(e.id)) && (
         <Working evs={c!.evs} />
@@ -687,6 +710,8 @@ function Log() {
             key={e.id}
             text={e.text}
             label="queued"
+            by={e.by}
+            fixed={!mayTouch(m.me, e.by)}
             hold={() => send(m, { type: "hold", chat, id: e.id })}
             save={(t) => send(m, { type: "edit", chat, id: e.id, text: t })}
             remove={() => send(m, { type: "unqueue", chat, id: e.id })}
@@ -863,6 +888,8 @@ function Settings() {
           {m.name}{m.version && ` · ${m.version.version}`}{" · "}{versionStatus(m.up, m.version)}
         </div>
       ))}
+      {machines.some((m) => !m.me) && <h3>Members</h3>}
+      {machines.filter((m) => !m.me).map((m) => <Members key={m.name} m={m} />)}
       <h3>Usage</h3>
       {machines.map((m) =>
         ["claude", "codex"].map((harness) => (
@@ -870,6 +897,49 @@ function Settings() {
         )),
       )}
     </div>
+  );
+}
+
+// People sharing this machine's projects: add (the link shows once), change role, remove.
+function Members({ m }: { m: Machine }) {
+  const scopes = shareScopes(m.tree);
+  const [name, setName] = useState("");
+  const [role, setRole] = useState("watch");
+  const [scope, setScope] = useState(0);
+  const add = (ev: FormEvent) => {
+    ev.preventDefault();
+    const { kind, id } = scopes[scope];
+    send(m, { type: "add_member", name: name.trim(), role, scope: { [kind]: id } });
+    setName("");
+  };
+  return (
+    <>
+      {m.members.map((x) => (
+        <div className="usage" key={x.name}>
+          {`${machines.length > 1 ? `${m.name} · ` : ""}${x.name} · ${scopeLabel(m.tree, x.scope)} · `}
+          <select value={x.role} disabled={!m.up} onChange={(e) => send(m, { type: "set_member", name: x.name, role: e.target.value })}>
+            <option value="watch">watch</option>
+            <option value="drive">drive</option>
+          </select>{" "}
+          <button disabled={!m.up} onClick={() => confirm(`Remove ${x.name}? Their link stops working.`) && send(m, { type: "set_member", name: x.name, role: null })}>
+            Remove
+          </button>
+        </div>
+      ))}
+      {scopes.length > 0 && (
+        <form onSubmit={add}>
+          <input placeholder="Name" required maxLength={32} value={name} onChange={(e) => setName(e.target.value)} />
+          <select value={role} onChange={(e) => setRole(e.target.value)} title="watch reads; drive also sends and answers cards">
+            <option value="watch">watch</option>
+            <option value="drive">drive</option>
+          </select>
+          <select value={scope} onChange={(e) => setScope(+e.target.value)}>
+            {scopes.map((x, i) => <option key={x.id} value={i}>{x.label}</option>)}
+          </select>
+          <button disabled={!m.up}>{`Share${machines.length > 1 ? ` on ${m.name}` : ""}`}</button>
+        </form>
+      )}
+    </>
   );
 }
 
@@ -994,6 +1064,7 @@ function Compose() {
       </div>
     );
   }
+  if (current?.m.me?.role === "watch") return <div className="banner">You are watching this chat: read-only.</div>;
   if (info?.switching || (info && !info.running)) {
     const status = info.running
       ? `Continuing in ${harnessName(info.switching)}…`
@@ -1057,7 +1128,7 @@ function Compose() {
           autoFocus
           rows={Math.min(8, text.split("\n").length)}
           value={text}
-          onChange={(e) => (setText(e.target.value), setPick({ i: 0, closed: false }))}
+          onChange={(e) => (setText(e.target.value), setPick({ i: 0, closed: false }), current && typing(current.m, current.id))}
           aria-controls={rows.length ? "suggest" : undefined}
           aria-activedescendant={rows.length ? `sug-${at}` : undefined}
           onPaste={(e) => add(e.clipboardData.files)}
@@ -1128,7 +1199,7 @@ export function App() {
   return (
     <>
       <nav ref={nav}>
-        <NewChat />
+        {machines.some((m) => !m.me) && <NewChat />}
         <Nav />
         <button className={`view${s.settings ? " on" : ""}`} onClick={showSettings}>Settings</button>
       </nav>
@@ -1139,6 +1210,7 @@ export function App() {
           <>
             <Board />
             <Log />
+            <People />
             <Compose />
           </>
         )}

@@ -127,8 +127,11 @@ fn tools() -> Value {
         {
             "name": "todos",
             "description": "Keep the human's todo list for this chat; call it whenever an item starts, \
-                changes or finishes. Each call replaces the whole list. The human edits it too: \
-                a call made before you saw their edit is refused with the current list to merge into.",
+                changes or finishes. Each call replaces the whole list. Items are the plan's tasks: \
+                don't add small fixes, follow-ups or side quests as items; only the human adds tasks, \
+                you update status, agents and notes. A task may gather several agents over time, \
+                but keep at most one running. The human edits the list too: a call made before you \
+                saw their edit is refused with the current list to merge into.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -137,7 +140,7 @@ fn tools() -> Value {
                         "properties": {
                             "title": {"type": "string"},
                             "status": {"type": "string", "enum": ["open", "running", "waiting", "done"]},
-                            "agent": {"type": "string", "description": "Name or chat id of the sub-agent on it."},
+                            "agents": {"type": "array", "items": {"type": "string"}, "description": "Names or chat ids of the sub-agents on it."},
                             "note": {"type": "string"}
                         },
                         "required": ["title", "status"]

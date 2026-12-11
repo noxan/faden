@@ -161,10 +161,18 @@ impl Tree {
     ) {
         let mut todo: Vec<usize> = (0..chats.len())
             .filter(|&i| {
-                chats[i]
-                    .workspace
+                let c = &chats[i];
+                c.workspace
                     .as_ref()
-                    .is_none_or(|w| self.workspace(w).is_none())
+                    .is_none_or(|w| match self.workspace(w) {
+                        None => true,
+                        // Filed under a main while its own worktree was gone, and it's back.
+                        Some(ws) => {
+                            ws.branch.is_none()
+                                && ws.path != c.cwd
+                                && git(&c.cwd).is_some_and(|g| g.top == c.cwd)
+                        }
+                    })
             })
             .collect();
         for i in &todo {
@@ -440,6 +448,27 @@ mod tests {
         chats[5].workspace = Some("lost".into());
         t.migrate(&mut chats, fake_git, &mut ids());
         assert_eq!(chats[5].workspace.as_deref(), Some(main.as_str()));
+    }
+
+    #[test]
+    fn a_revived_worktree_leaves_the_main_workspace() {
+        let mut t = Tree::default();
+        let mut chats = vec![
+            chat("top", "/w/faden", None),
+            chat("sub", "/f/ws/live", Some("top")),
+        ];
+        t.migrate(&mut chats, fake_git, &mut ids());
+        let main = chats[0].workspace.clone();
+        chats[1].workspace = main.clone(); // filed under main while its folder was gone
+        t.migrate(&mut chats, fake_git, &mut ids());
+        assert_eq!(chats[0].workspace, main);
+        assert_ne!(chats[1].workspace, main);
+        assert_eq!(
+            t.workspace(chats[1].workspace.as_ref().unwrap())
+                .unwrap()
+                .name,
+            "live"
+        );
     }
 
     #[test]

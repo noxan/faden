@@ -3,8 +3,9 @@
 
 use crate::event::{Event, Todo, TodoOp, Usage};
 use crate::github::{self, PullRequestLookup};
+use crate::members::{self, Access, Member, Need, Principal, Role, Scope, Stored};
 use crate::proto::{
-    ChatInfo, ChatStatus, ClientMsg, HARNESS_SWITCHES, Harness, ServerMsg, Turn, Upload,
+    ChatInfo, ChatStatus, ClientMsg, HARNESS_SWITCHES, Harness, Present, ServerMsg, Turn, Upload,
     sub_agent_line,
 };
 use crate::tree::{Tree, Workspace, git, git_of, github_of};
@@ -52,6 +53,9 @@ struct Queue {
     /// ignored the note can't overwrite the edit.
     #[serde(default)]
     todos_unseen: bool,
+    /// Who shared this chat when the agent was last told (`members::intro`); "" = nobody.
+    #[serde(default)]
+    roster: String,
 }
 
 /// How the agent's note about board edits starts; later edits append to the one note.
@@ -149,6 +153,22 @@ pub struct Daemon {
     usage: Arc<Mutex<Vec<Usage>>>,
     /// Latest GitHub lookup by worktree path. Never saved to disk.
     pull_requests: Arc<Mutex<HashMap<PathBuf, (Instant, PullRequestLookup)>>>,
+    /// Shares, as in `members.json`. Locked after `chats` and `tree`, never before them.
+    members: Arc<Mutex<Vec<Stored>>>,
+    /// The owner's display name.
+    owner: Arc<String>,
+    /// Open connections by id: who is online.
+    present: Arc<Mutex<HashMap<u64, Who>>>,
+    /// `(chat, name)`: someone is typing; passed on to connections that can see the chat.
+    typing: broadcast::Sender<(String, String)>,
+}
+
+/// A connection's principal as of this frame.
+#[derive(Clone, PartialEq)]
+struct Who {
+    name: String,
+    /// `None` = the owner.
+    share: Option<Member>,
 }
 
 /// `~/.faden/settings.json`; every field optional.
@@ -170,6 +190,8 @@ pub struct Settings {
     pub iroh: bool,
     /// Let file previews read any file the daemon's user can, not only project folders.
     pub preview_any_file: bool,
+    /// The owner's name in shared chats; defaults to $USER.
+    pub name: Option<String>,
 }
 
 impl Default for Settings {
@@ -181,6 +203,7 @@ impl Default for Settings {
             relay: None,
             iroh: false,
             preview_any_file: false,
+            name: None,
         }
     }
 }
@@ -202,11 +225,19 @@ pub async fn serve(port: u16, replace: bool, detached: bool) -> anyhow::Result<(
         }
         return detach(port);
     }
+    let settings = load_settings()?;
+    let owner = (settings.name.clone())
+        .or_else(|| std::env::var("USER").ok())
+        .unwrap_or_else(|| "owner".into());
     let daemon = Daemon {
         chats: Default::default(),
         tree: Arc::new(Mutex::new(load_tree(port)?)),
         token: Arc::new(load_or_create_token()?),
-        settings: Arc::new(load_settings()?),
+        settings: Arc::new(settings),
+        members: Arc::new(Mutex::new(load_members(port)?)),
+        owner: Arc::new(owner),
+        present: Default::default(),
+        typing: broadcast::channel(64).0,
         port,
         changed: broadcast::channel(16).0,
         usage: Default::default(),
@@ -224,7 +255,7 @@ pub async fn serve(port: u16, replace: bool, detached: bool) -> anyhow::Result<(
             port,
             daemon.settings.relay.clone(),
             Router::new()
-                .route("/", get(upgrade))
+                .route("/", get(upgrade_owner))
                 .with_state(daemon.clone()),
         );
     }
@@ -345,16 +376,41 @@ async fn upgrade(
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Result<Response, StatusCode> {
+    let hashes: Vec<(String, String)> = (d.members.lock().unwrap().iter())
+        .map(|m| (m.id.clone(), m.token_sha256.clone()))
+        .collect();
+    upgrade_as(d, auth, headers, ws, hashes)
+}
+
+/// Over Iroh: the owner only. Remote members come with WP5's login and drive sandbox.
+#[cfg(feature = "iroh")]
+async fn upgrade_owner(
+    State(d): State<Daemon>,
+    Query(auth): Query<Auth>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Result<Response, StatusCode> {
+    upgrade_as(d, auth, headers, ws, vec![])
+}
+
+fn upgrade_as(
+    d: Daemon,
+    auth: Auth,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+    hashes: Vec<(String, String)>,
+) -> Result<Response, StatusCode> {
     let header = |name| headers.get(name).and_then(|v| v.to_str().ok());
-    gate(
+    let principal = gate(
         &d.token,
+        &hashes,
         auth.token.as_deref(),
         header("sec-websocket-protocol"),
         header("origin"),
         &d.settings.allowed_origins,
     )?;
     let ws = ws.protocols([PROTOCOL]);
-    Ok(ws.on_upgrade(move |socket| connection(socket, d)))
+    Ok(ws.on_upgrade(move |socket| connection(socket, d, principal)))
 }
 
 /// The human token, offered as a subprotocol (`faden, <token>`) so it stays out of URLs, which
@@ -362,22 +418,36 @@ async fn upgrade(
 /// localhost) unless its origin is in `allowed_origins`.
 // ponytail: `?token=` still accepted so a new `serve --replace` can stop an old daemon; drop it
 // once no daemon predates the subprotocol.
+/// A member's token works the same way; `members` holds `(id, sha256 of token)`.
 fn gate(
     token: &str,
+    members: &[(String, String)],
     query: Option<&str>,
     protocols: Option<&str>,
     origin: Option<&str>,
     allowed: &[String],
-) -> Result<(), StatusCode> {
-    let offered = protocols.unwrap_or_default().split(',').map(str::trim);
-    if !query.into_iter().chain(offered).any(|t| same(t, token)) {
-        return Err(StatusCode::UNAUTHORIZED);
-    }
+) -> Result<Principal, StatusCode> {
+    let offered: Vec<&str> = query
+        .into_iter()
+        .chain(protocols.unwrap_or_default().split(',').map(str::trim))
+        .collect();
+    let principal = match offered.iter().any(|t| same(t, token)) {
+        true => Principal::Owner,
+        false => offered
+            .iter()
+            .filter(|t| **t != PROTOCOL)
+            .find_map(|t| {
+                let hash = members::sha256_hex(t);
+                let found = members.iter().find(|(_, h)| same(h, &hash));
+                found.map(|(id, _)| Principal::Member(id.clone()))
+            })
+            .ok_or(StatusCode::UNAUTHORIZED)?,
+    };
     match origin {
         Some(o) if !is_local_origin(o) && !allowed.iter().any(|a| a == o) => {
             Err(StatusCode::FORBIDDEN)
         }
-        _ => Ok(()),
+        _ => Ok(principal),
     }
 }
 
@@ -394,45 +464,42 @@ fn is_local_origin(origin: &str) -> bool {
 }
 
 /// One client connection: requests in, replies and subscribed events out.
-async fn connection(mut socket: WebSocket, d: Daemon) {
+async fn connection(mut socket: WebSocket, d: Daemon, principal: Principal) {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let conn = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     // ponytail: unbounded; a stalled client buffers in memory. Bound it if that shows up.
     let (out, mut out_rx) = mpsc::unbounded_channel::<ServerMsg>();
-    let mut changed = d.changed.subscribe();
     let mut holds = vec![];
+    // Chats this connection streams, to drop it if one stops being shared with it.
+    let mut subscribed: HashSet<String> = HashSet::new();
+    let Some(mut who) = resolve(&d, &principal) else {
+        return;
+    };
+    d.present.lock().unwrap().insert(conn, who.clone());
+    let _ = d.changed.send(()); // everyone's online list
+    // Subscribed after: a CLI's first reply must not be a list pushed for its own arrival.
+    let mut changed = d.changed.subscribe();
+    let mut typing = d.typing.subscribe();
     loop {
         tokio::select! {
             msg = socket.recv() => match msg {
                 Some(Ok(Message::Text(text))) => {
+                    // Rights are looked up again for every frame: a kick or role change acts now.
+                    let Some(now) = resolve(&d, &principal) else {
+                        let _ = socket.send(Message::Text(kicked().into())).await;
+                        break;
+                    };
+                    who = now;
                     let reply = match serde_json::from_str::<ClientMsg>(&text) {
-                        Ok(msg) => {
-                            let key = match &msg {
-                                ClientMsg::Hold { chat, id }
-                                | ClientMsg::Edit { chat, id, .. }
-                                | ClientMsg::Unqueue { chat, id } => Some((chat.clone(), id.clone())),
-                                _ => None,
-                            };
-                            let is_hold = matches!(msg, ClientMsg::Hold { .. });
-                            // Wait for the old terminal runner to stop before starting ours.
-                            let ended = match &msg {
-                                ClientMsg::TakeOver { chat, force: true } => {
-                                    end_terminal(&d, chat).await
+                        Ok(msg) => match check(&d, &who, &msg) {
+                            Err(e) => Some(error(e)),
+                            Ok(()) => {
+                                if let ClientMsg::Subscribe { chat, .. } = &msg {
+                                    subscribed.insert(chat.clone());
                                 }
-                                _ => Ok(()),
-                            };
-                            let reply = match ended {
-                                Ok(()) => handle(&d, msg, &out),
-                                Err(e) => Some(error(e)),
-                            };
-                            // What this connection still holds, to let go of when it ends.
-                            if let Some(k) = key {
-                                if is_hold && reply.is_none() {
-                                    holds.push(k);
-                                } else if let Some(i) = holds.iter().position(|h| *h == k) {
-                                    holds.remove(i);
-                                }
+                                frame(&d, &who, msg, &out, &mut holds).await
                             }
-                            reply
-                        }
+                        },
                         Err(e) => Some(error(format!("bad message: {e}"))),
                     };
                     if let Some(reply) = reply {
@@ -445,7 +512,29 @@ async fn connection(mut socket: WebSocket, d: Daemon) {
             res = changed.recv() => {
                 // Lagged still means "something changed"; Closed can't happen while we run.
                 if !matches!(res, Err(broadcast::error::RecvError::Closed)) {
-                    let _ = out.send(list(&d));
+                    let Some(now) = resolve(&d, &principal) else {
+                        let _ = socket.send(Message::Text(kicked().into())).await;
+                        break; // kicked: our `forward` tasks end with `out`
+                    };
+                    who = now;
+                    // Unshared under us (detached, moved): close; the client resubscribes
+                    // to what it still may see.
+                    if subscribed.iter().any(|c| access(&d, &who, c) == Access::None) {
+                        break;
+                    }
+                    // Demoted to watch: let go of the messages it was editing.
+                    if who.share.as_ref().is_some_and(|m| m.role == Role::Watch) {
+                        for (chat, id) in holds.drain(..) {
+                            let _ = edit(&d, None, &chat, &id, None);
+                        }
+                    }
+                    d.present.lock().unwrap().insert(conn, who.clone());
+                    let _ = out.send(list(&d, &who));
+                }
+            }
+            Ok((chat, name)) = typing.recv() => {
+                if name != who.name && access(&d, &who, &chat) != Access::None {
+                    let _ = out.send(ServerMsg::Typing { chat, name });
                 }
             }
             Some(msg) = out_rx.recv() => {
@@ -458,11 +547,110 @@ async fn connection(mut socket: WebSocket, d: Daemon) {
     }
     // An editor that went away must not leave its messages stuck.
     for (chat, id) in holds {
-        let _ = edit(&d, &chat, &id, None);
+        let _ = edit(&d, None, &chat, &id, None);
+    }
+    d.present.lock().unwrap().remove(&conn);
+    let _ = d.changed.send(());
+}
+
+fn kicked() -> String {
+    serde_json::to_string(&error("you were removed from this machine's shares".into())).unwrap()
+}
+
+/// The principal's name and share right now; `None` once a member was kicked.
+fn resolve(d: &Daemon, p: &Principal) -> Option<Who> {
+    match p {
+        Principal::Owner => Some(Who {
+            name: d.owner.to_string(),
+            share: None,
+        }),
+        Principal::Member(id) => d
+            .members
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|m| m.id == *id)
+            .map(|m| Who {
+                name: m.member.name.clone(),
+                share: Some(m.member.clone()),
+            }),
     }
 }
 
-fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) -> Option<ServerMsg> {
+/// What `who` may do in `chat`.
+fn access(d: &Daemon, who: &Who, chat: &str) -> Access {
+    let Some(share) = &who.share else {
+        return Access::Owner;
+    };
+    let placed = members::placement(d.chats.lock().unwrap().values().map(|c| &c.info));
+    match members::can_see(&share.scope, &d.tree.lock().unwrap(), &placed, chat) {
+        true => Access::Role(share.role),
+        false => Access::None,
+    }
+}
+
+/// The role check every frame passes first (table in `members::need`).
+fn check(d: &Daemon, who: &Who, msg: &ClientMsg) -> Result<(), String> {
+    let need = members::need(msg);
+    let access = match &need {
+        Need::Watch(chat) | Need::Drive(chat) => access(d, who, chat),
+        _ if who.share.is_none() => Access::Owner,
+        _ => Access::None,
+    };
+    if members::permit(&need, access) {
+        return Ok(());
+    }
+    Err(match (need, access) {
+        // Same as a missing chat, so members can't probe for others' chats.
+        (Need::Watch(chat) | Need::Drive(chat), Access::None) => format!("no chat {chat}"),
+        (Need::Drive(_), _) => "watch members can't send or act in this chat".into(),
+        _ => "only the owner can do that".into(),
+    })
+}
+
+/// One permitted frame.
+async fn frame(
+    d: &Daemon,
+    who: &Who,
+    msg: ClientMsg,
+    out: &mpsc::UnboundedSender<ServerMsg>,
+    holds: &mut Vec<(String, String)>,
+) -> Option<ServerMsg> {
+    let key = match &msg {
+        ClientMsg::Hold { chat, id }
+        | ClientMsg::Edit { chat, id, .. }
+        | ClientMsg::Unqueue { chat, id } => Some((chat.clone(), id.clone())),
+        _ => None,
+    };
+    let is_hold = matches!(msg, ClientMsg::Hold { .. });
+    // Wait for the old terminal runner to stop before starting ours.
+    let ended = match &msg {
+        ClientMsg::TakeOver { chat, force: true } => end_terminal(d, chat).await,
+        _ => Ok(()),
+    };
+    let reply = match ended {
+        Ok(()) => handle(d, who, msg, out),
+        Err(e) => Some(error(e)),
+    };
+    // What this connection still holds, to let go of when it ends.
+    if let Some(k) = key {
+        if is_hold && reply.is_none() {
+            holds.push(k);
+        } else if let Some(i) = holds.iter().position(|h| *h == k) {
+            holds.remove(i);
+        }
+    }
+    reply
+}
+
+fn handle(
+    d: &Daemon,
+    who: &Who,
+    msg: ClientMsg,
+    out: &mpsc::UnboundedSender<ServerMsg>,
+) -> Option<ServerMsg> {
+    // A member's name, for author checks; `None` = the owner.
+    let member = who.share.as_ref().map(|m| m.name.as_str());
     match msg {
         ClientMsg::Create {
             harness,
@@ -491,8 +679,10 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
                 Err(message) => error(message),
             },
         ),
-        ClientMsg::List => Some(list(d)),
-        ClientMsg::AddRepo { path } => Some(add_repo(d, &path).map_or_else(error, |_| list(d))),
+        ClientMsg::List => Some(list(d, who)),
+        ClientMsg::AddRepo { path } => {
+            Some(add_repo(d, &path).map_or_else(error, |_| list(d, who)))
+        }
         ClientMsg::NewWorkspace {
             project,
             name,
@@ -554,14 +744,18 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
                 });
             };
             // Project folders only by default, so a leaked token can't read ~/.ssh through previews.
-            let roots = (!d.settings.preview_any_file).then(|| {
-                let t = d.tree.lock().unwrap();
-                let repos = t.repos.iter().map(|r| r.path.clone());
-                let workspaces = t.workspaces.iter().map(|w| w.path.clone());
-                // Files dropped into this chat, so their listed paths preview too.
-                let dropped = attachments(d, &chat);
-                repos.chain(workspaces).chain([dropped]).collect()
-            });
+            // Members: only this chat's folder and files, whatever the setting.
+            let roots = match member {
+                Some(_) => Some(vec![cwd.clone(), attachments(d, &chat)]),
+                None => (!d.settings.preview_any_file).then(|| {
+                    let t = d.tree.lock().unwrap();
+                    let repos = t.repos.iter().map(|r| r.path.clone());
+                    let workspaces = t.workspaces.iter().map(|w| w.path.clone());
+                    // Files dropped into this chat, so their listed paths preview too.
+                    let dropped = attachments(d, &chat);
+                    repos.chain(workspaces).chain([dropped]).collect()
+                }),
+            };
             let out = out.clone();
             tokio::task::spawn_blocking(move || {
                 let result = preview_file(&cwd.join(expand(&path)), roots);
@@ -587,23 +781,33 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
             id,
             text,
             files,
-        } => attach(d, &chat, text, files)
-            .and_then(|text| {
-                let turn = Turn {
-                    id,
-                    text,
-                    ..Default::default()
-                };
-                enqueue(d, &chat, turn)
-            })
-            .err()
-            .map(error),
-        ClientMsg::Archive { chat, force } => {
-            Some(archive(d, &chat, force).map_or_else(error, |_| list(d)))
+        } => {
+            // Everyone in a shared chat is named, the owner too: unnamed lines would be
+            // ambiguous to the agent. An unshared chat's prompts stay as they were.
+            let sharers = sharers(d, &chat);
+            let by = (member.is_some() || !sharers.is_empty()).then(|| who.name.clone());
+            let intro = members::intro(&d.owner, &sharers).unwrap_or_default();
+            attach(d, &chat, text, files)
+                .and_then(|text| {
+                    let turn = Turn {
+                        id,
+                        text,
+                        by,
+                        ..Default::default()
+                    };
+                    enqueue_shared(d, &chat, turn, Some(intro))
+                })
+                .err()
+                .map(error)
         }
-        ClientMsg::Detach { chat } => Some(detach_chat(d, &chat).map_or_else(error, |_| list(d))),
+        ClientMsg::Archive { chat, force } => {
+            Some(archive(d, &chat, force).map_or_else(error, |_| list(d, who)))
+        }
+        ClientMsg::Detach { chat } => {
+            Some(detach_chat(d, &chat).map_or_else(error, |_| list(d, who)))
+        }
         ClientMsg::Rename { chat, name } => {
-            Some(set_name(d, &chat, &name).map_or_else(error, |_| list(d)))
+            Some(set_name(d, &chat, &name).map_or_else(error, |_| list(d, who)))
         }
         ClientMsg::RefreshName { chat } => refresh_name(d, &chat, out).err().map(error),
         ClientMsg::SetStatus { chat, status } => Some(
@@ -611,10 +815,10 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
                 .map_or_else(error, |_| ServerMsg::StatusSet { chat }),
         ),
         ClientMsg::Try { workspace } => {
-            Some(try_on_main(d, &workspace, false).map_or_else(error, |_| list(d)))
+            Some(try_on_main(d, &workspace, false).map_or_else(error, |_| list(d, who)))
         }
         ClientMsg::DeleteWorkspace { workspace } => {
-            Some(delete_workspace(d, &workspace).map_or_else(error, |_| list(d)))
+            Some(delete_workspace(d, &workspace).map_or_else(error, |_| list(d, who)))
         }
         ClientMsg::Unarchive { chat } => unarchive(d, &chat).err().map(error),
         // `force` was handled in `connection`, before this.
@@ -632,7 +836,7 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
                 return Some(error(message));
             }
             if reveal && !cancel {
-                return handle(d, ClientMsg::Reveal { chat }, out);
+                return handle(d, who, ClientMsg::Reveal { chat }, out);
             }
             None
         }
@@ -662,9 +866,22 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
             }
         }
         // Recorded per connection in `connection`, which releases them when it ends.
-        ClientMsg::Hold { chat, id } => hold(d, &chat, &id).err().map(error),
-        ClientMsg::Edit { chat, id, text } => edit(d, &chat, &id, text).err().map(error),
-        ClientMsg::Unqueue { chat, id } => unqueue(d, &chat, &id).err().map(error),
+        ClientMsg::Hold { chat, id } => hold(d, member, &chat, &id).err().map(error),
+        ClientMsg::Edit { chat, id, text } => edit(d, member, &chat, &id, text).err().map(error),
+        ClientMsg::Unqueue { chat, id } => unqueue(d, member, &chat, &id).err().map(error),
+        ClientMsg::Typing { chat } => {
+            let _ = d.typing.send((chat, who.name.clone()));
+            None
+        }
+        ClientMsg::AddMember { name, role, scope } => {
+            Some(match add_member(d, name, role, scope) {
+                Ok((name, token)) => ServerMsg::MemberAdded { name, token },
+                Err(e) => error(e),
+            })
+        }
+        ClientMsg::SetMember { name, role } => {
+            Some(set_member(d, &name, role).map_or_else(error, |_| list(d, who)))
+        }
         ClientMsg::Interrupt { chat } => interrupt(d, &chat).err().map(error),
         ClientMsg::EditTodo { chat, op } => edit_todo(d, &chat, &op).err().map(error),
     }
@@ -931,11 +1148,13 @@ fn start(d: &Daemon, mut info: ChatInfo, mode: Start) -> Result<ChatInfo, String
                     text,
                     from,
                     attention,
+                    by,
                     ..
                 } => Some(Turn {
                     text: text.clone(),
                     from: from.clone(),
                     attention: *attention,
+                    by: by.clone(),
                     ..Default::default()
                 }),
                 _ => None,
@@ -1261,9 +1480,43 @@ fn attach(d: &Daemon, chat: &str, text: String, files: Vec<Upload>) -> Result<St
 }
 
 /// Queue a turn, taking any pending sub-agent notes with it.
-fn enqueue(d: &Daemon, chat: &str, mut turn: Turn) -> Result<(), String> {
+fn enqueue(d: &Daemon, chat: &str, turn: Turn) -> Result<(), String> {
+    enqueue_shared(d, chat, turn, None)
+}
+
+/// `enqueue` for a human's message; `intro` is what the agent is told about who shares the
+/// chat ("" = nobody), sent ahead of the message when it changed since last told.
+fn enqueue_shared(
+    d: &Daemon,
+    chat: &str,
+    mut turn: Turn,
+    intro: Option<String>,
+) -> Result<(), String> {
     let mut chats = d.chats.lock().unwrap();
     let c = chats.get_mut(chat).ok_or(format!("no chat {chat}"))?;
+    // Ids come from clients: a resent one is a duplicate, and reusing another's would let a
+    // member pose as their message. Dropped quietly, as a replay.
+    // ponytail: scans the queue and the last 1000 events.
+    let seen =
+        c.log.iter().rev().take(1000).any(
+            |e| matches!(e, Event::Queued { id, .. } | Event::User { id, .. } if *id == turn.id),
+        );
+    if seen || c.queue.turns.iter().any(|t| t.id == turn.id) {
+        return Ok(());
+    }
+    // Kicked since its frame was checked? Under the chats lock, so `set_member` either sees
+    // this turn to drop it or this sees the member gone.
+    if let Some(by) = &turn.by
+        && *by != *d.owner
+        && !d
+            .members
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|m| m.member.name == *by)
+    {
+        return Err("you were removed from this machine's shares".into());
+    }
     if c.info.archived {
         return Err(format!(
             "chat {chat} is archived; it takes no more messages"
@@ -1274,6 +1527,7 @@ fn enqueue(d: &Daemon, chat: &str, mut turn: Turn) -> Result<(), String> {
         text: turn.text.clone(),
         from: turn.from.clone(),
         attention: turn.attention,
+        by: turn.by.clone(),
     };
     turn.notes = c.queue.notes.clone();
     if c.info.watch {
@@ -1287,6 +1541,17 @@ fn enqueue(d: &Daemon, chat: &str, mut turn: Turn) -> Result<(), String> {
     if c.queue.turns.len() >= QUEUE {
         return Err(format!("queue full ({QUEUE} messages)"));
     }
+    if let Some(intro) = intro
+        && intro != c.queue.roster
+    {
+        turn.notes.push(match intro.is_empty() {
+            true => {
+                "[faden]: This chat is no longer shared; messages are the owner's again.".into()
+            }
+            false => intro.clone(),
+        });
+        c.queue.roster = intro;
+    }
     c.queue.notes.clear();
     c.queue.turns.push(turn);
     save_queue(&queue_path(d.port, chat), &c.queue);
@@ -1297,36 +1562,51 @@ fn enqueue(d: &Daemon, chat: &str, mut turn: Turn) -> Result<(), String> {
 }
 
 /// A queued message the runner hasn't taken yet, for editing.
-fn waiting<'a>(c: &'a mut Chat, chat: &str, id: &str) -> Result<&'a mut Turn, String> {
+/// Only its author or the owner (`who` = `None`) may touch it.
+fn waiting<'a>(
+    c: &'a mut Chat,
+    who: Option<&str>,
+    chat: &str,
+    id: &str,
+) -> Result<&'a mut Turn, String> {
     if c.gate.taken.as_deref() == Some(id) {
         return Err("that message has started".into());
     }
-    c.queue
-        .turns
-        .iter_mut()
+    let turn = (c.queue.turns.iter_mut())
         .find(|t| t.id == id)
-        .ok_or(format!("no queued message {id} in chat {chat}"))
+        .ok_or(format!("no queued message {id} in chat {chat}"))?;
+    match members::may_touch(who, turn.by.as_deref()) {
+        true => Ok(turn),
+        false => Err("only its author or the owner can change that message".into()),
+    }
 }
 
-fn hold(d: &Daemon, chat: &str, id: &str) -> Result<(), String> {
+fn hold(d: &Daemon, who: Option<&str>, chat: &str, id: &str) -> Result<(), String> {
     let mut chats = d.chats.lock().unwrap();
     let c = chats.get_mut(chat).ok_or(format!("no chat {chat}"))?;
-    waiting(c, chat, id)?;
+    waiting(c, who, chat, id)?;
     *c.gate.held.entry(id.into()).or_default() += 1;
     Ok(())
 }
 
-fn edit(d: &Daemon, chat: &str, id: &str, text: Option<String>) -> Result<(), String> {
+fn edit(
+    d: &Daemon,
+    who: Option<&str>,
+    chat: &str,
+    id: &str,
+    text: Option<String>,
+) -> Result<(), String> {
     let mut chats = d.chats.lock().unwrap();
     let c = chats.get_mut(chat).ok_or(format!("no chat {chat}"))?;
     if let Some(text) = text {
-        let turn = waiting(c, chat, id)?;
+        let turn = waiting(c, who, chat, id)?;
         turn.text = text.clone();
         let queued = Event::Queued {
             id: id.into(),
             text,
             from: turn.from.clone(),
             attention: turn.attention,
+            by: turn.by.clone(),
         };
         save_queue(&queue_path(d.port, chat), &c.queue);
         push(d.port, c, queued);
@@ -1342,10 +1622,10 @@ fn edit(d: &Daemon, chat: &str, id: &str, text: Option<String>) -> Result<(), St
     Ok(())
 }
 
-fn unqueue(d: &Daemon, chat: &str, id: &str) -> Result<(), String> {
+fn unqueue(d: &Daemon, who: Option<&str>, chat: &str, id: &str) -> Result<(), String> {
     let mut chats = d.chats.lock().unwrap();
     let c = chats.get_mut(chat).ok_or(format!("no chat {chat}"))?;
-    waiting(c, chat, id)?;
+    waiting(c, who, chat, id)?;
     c.queue.turns.retain(|t| t.id != id);
     c.gate.held.remove(id);
     save_queue(&queue_path(d.port, chat), &c.queue);
@@ -1848,8 +2128,39 @@ pub fn set_todos(d: &Daemon, chat: &str, items: Value) -> Result<String, String>
         save_queue(&queue_path(d.port, chat), &c.queue);
         return Err(stale_todos(&c.info.todos));
     }
+    let live: Vec<&ChatInfo> = chats
+        .values()
+        .map(|c| &c.info)
+        .filter(|i| i.parent.as_deref() == Some(chat) && i.running && !i.archived)
+        .collect();
+    let warn = crowded(&items, &live);
     write_todos(d, &mut chats, chat, items, None);
-    Ok(format!("saved {n} items"))
+    Ok(format!("saved {n} items{warn}"))
+}
+
+/// A soft warning for tasks with more than one running sub-agent; never blocks the write.
+fn crowded(items: &[Todo], live: &[&ChatInfo]) -> String {
+    let named = |i: &ChatInfo, a: &str| {
+        i.id == a || i.name == a || i.cwd.file_name().is_some_and(|f| f == a)
+    };
+    let mut out = String::new();
+    for t in items {
+        let on: Vec<&str> = t
+            .agents
+            .iter()
+            .filter(|a| live.iter().any(|i| named(i, a)))
+            .map(String::as_str)
+            .collect();
+        if on.len() > 1 {
+            out += &format!(
+                "\nnote: {:?} has {} running agents ({}); keep at most one running per task.",
+                t.title,
+                on.len(),
+                on.join(", ")
+            );
+        }
+    }
+    out
 }
 
 /// The refusal of an agent write that would overwrite a human's edit.
@@ -2466,11 +2777,65 @@ fn unarchive(d: &Daemon, chat: &str) -> Result<(), String> {
     if !info.archived {
         return Ok(());
     }
+    // Archiving dropped a clean sub-agent worktree: bring it back, on its branch if that survived.
+    if !info.cwd.is_dir() {
+        revive_worktree(d, &info)?;
+        // Placed while the folder was gone, it sat in the repo's main workspace.
+        info.workspace = place(d, &info.cwd, info.parent.as_deref());
+    }
     info.archived = false;
     info.running = true;
     start(d, info, Start::Restore)?;
     save(d.port, &d.chats.lock().unwrap());
     Ok(())
+}
+
+/// Recreate a sub-agent worktree under ~/.faden/workspaces that archiving removed: from the
+/// chat's project repo (else its parent's), on its old branch if it still exists, else a new one.
+fn revive_worktree(d: &Daemon, info: &ChatInfo) -> Result<(), String> {
+    let home = std::env::home_dir().ok_or("no home dir")?;
+    let gone = || format!("folder {} is gone", info.cwd.display());
+    if !info.cwd.starts_with(home.join(".faden/workspaces")) {
+        return Err(gone());
+    }
+    let name = info
+        .cwd
+        .file_name()
+        .ok_or_else(gone)?
+        .to_string_lossy()
+        .into_owned();
+    let repo = {
+        let t = d.tree.lock().unwrap();
+        info.workspace
+            .as_deref()
+            .and_then(|w| t.workspace(w))
+            .and_then(|w| t.repo_paths(&w.project).into_iter().next())
+    };
+    let repo = repo
+        .or_else(|| {
+            let chats = d.chats.lock().unwrap();
+            Some(chats.get(info.parent.as_deref()?)?.info.cwd.clone())
+        })
+        .filter(|r| r.is_dir())
+        .ok_or_else(gone)?;
+    let p = info.cwd.to_str().ok_or("non-utf8 path")?;
+    let _ = git(&repo, &["worktree", "prune"]);
+    for branch in [format!("faden/{name}"), name.clone()] {
+        if git(
+            &repo,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("refs/heads/{branch}"),
+            ],
+        )
+        .is_ok()
+        {
+            return git(&repo, &["worktree", "add", p, &branch]).map(|_| ());
+        }
+    }
+    worktree(d, &repo, &info.cwd, &format!("faden/{name}"))
 }
 
 fn events_path(port: u16, chat: &str) -> PathBuf {
@@ -2792,8 +3157,9 @@ async fn refresh_pull_requests(d: Daemon) {
     }
 }
 
-fn list(d: &Daemon) -> ServerMsg {
-    let chats: Vec<_> = d
+/// The chat list, cut to what `who` may see.
+fn list(d: &Daemon, who: &Who) -> ServerMsg {
+    let mut chats: Vec<_> = d
         .chats
         .lock()
         .unwrap()
@@ -2801,11 +3167,42 @@ fn list(d: &Daemon) -> ServerMsg {
         .map(|c| c.info.clone())
         .collect();
     let mut tree = d.tree.lock().unwrap().clone();
+    let mut usage = d.usage.lock().unwrap().clone();
+    let mut members = vec![];
+    match &who.share {
+        Some(share) => {
+            let placed = members::placement(&chats);
+            chats.retain(|c| members::can_see(&share.scope, &tree, &placed, &c.id));
+            tree = members::cut_tree(&tree, &share.scope, &chats);
+            usage.clear(); // the owner's accounts
+        }
+        None => {
+            members = d
+                .members
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|m| m.member.clone())
+                .collect()
+        }
+    }
+    // Online: everyone for the owner; for a member, the owner and members on the same share.
+    let mut online: Vec<Present> = (d.present.lock().unwrap().values())
+        .filter(|p| match (&who.share, &p.share) {
+            (Some(me), Some(them)) => me.scope == them.scope,
+            _ => true,
+        })
+        .map(|p| Present {
+            name: p.name.clone(),
+            role: p.share.as_ref().map(|m| m.role),
+        })
+        .collect();
+    online.sort_by(|a, b| a.name.cmp(&b.name));
+    online.dedup();
     // Never stored; `github_of` caches it until the daemon restarts.
     for r in &mut tree.repos {
         r.github = github_of(&r.path);
     }
-    let usage = d.usage.lock().unwrap().clone();
     let cache = d.pull_requests.lock().unwrap();
     let pull_requests = chats
         .iter()
@@ -2821,7 +3218,119 @@ fn list(d: &Daemon) -> ServerMsg {
         harness_switches: HARNESS_SWITCHES.to_vec(),
         version: Some(crate::version::current()),
         pull_requests,
+        me: who.share.clone(),
+        owner: d.owner.to_string(),
+        members,
+        online,
     }
+}
+
+/// The members who can see `chat`, with their roles, for the agent's intro.
+fn sharers(d: &Daemon, chat: &str) -> Vec<(String, Role)> {
+    let placed = members::placement(d.chats.lock().unwrap().values().map(|c| &c.info));
+    let tree = d.tree.lock().unwrap().clone();
+    let members = d.members.lock().unwrap();
+    (members.iter())
+        .filter(|m| members::can_see(&m.member.scope, &tree, &placed, chat))
+        .map(|m| (m.member.name.clone(), m.member.role))
+        .collect()
+}
+
+fn members_path(port: u16) -> PathBuf {
+    state_dir(port).join("members.json")
+}
+
+fn load_members(port: u16) -> anyhow::Result<Vec<Stored>> {
+    match std::fs::read_to_string(members_path(port)) {
+        Ok(t) => serde_json::from_str(&t).context("bad members.json"),
+        Err(_) => Ok(vec![]),
+    }
+}
+
+fn save_members(port: u16, members: &[Stored]) {
+    let json = serde_json::to_string_pretty(members).expect("serialize members");
+    write_atomic(&members_path(port), &json);
+}
+
+/// Share `scope` with a new member; returns their name and token (kept only as a hash).
+fn add_member(
+    d: &Daemon,
+    name: String,
+    role: Role,
+    scope: Scope,
+) -> Result<(String, String), String> {
+    members::check_name(&name, &d.owner)?;
+    let exists = match &scope {
+        Scope::Project(id) => d.tree.lock().unwrap().projects.iter().any(|p| p.id == *id),
+        Scope::Workspace(id) => d
+            .tree
+            .lock()
+            .unwrap()
+            .workspaces
+            .iter()
+            .any(|w| w.id == *id),
+    };
+    if !exists {
+        return Err(format!("no such {scope:?}"));
+    }
+    let token = random_hex(16);
+    let mut all = d.members.lock().unwrap();
+    if all
+        .iter()
+        .any(|m| m.member.name.eq_ignore_ascii_case(&name))
+    {
+        return Err(format!("a member is already called {name}"));
+    }
+    all.push(Stored {
+        id: format!("m-{}", random_hex(4)),
+        member: Member {
+            name: name.clone(),
+            role,
+            scope,
+        },
+        token_sha256: members::sha256_hex(&token),
+    });
+    save_members(d.port, &all);
+    drop(all);
+    let _ = d.changed.send(());
+    Ok((name, token))
+}
+
+/// Change a member's role, or kick them (`None`): their token stops working, their queued
+/// messages are dropped and their connections close (on `changed`).
+fn set_member(d: &Daemon, name: &str, role: Option<Role>) -> Result<(), String> {
+    {
+        let mut all = d.members.lock().unwrap();
+        let i =
+            (all.iter().position(|m| m.member.name == name)).ok_or(format!("no member {name}"))?;
+        match role {
+            Some(role) => all[i].member.role = role,
+            None => drop(all.remove(i)),
+        }
+        save_members(d.port, &all);
+    }
+    // ponytail: a message whose turn the runner already took still runs.
+    if role.is_none() {
+        let mut chats = d.chats.lock().unwrap();
+        for c in chats.values_mut() {
+            let gone: Vec<String> = (c.queue.turns.iter())
+                .filter(|t| t.by.as_deref() == Some(name) && c.gate.taken.as_ref() != Some(&t.id))
+                .map(|t| t.id.clone())
+                .collect();
+            if gone.is_empty() {
+                continue;
+            }
+            c.queue.turns.retain(|t| !gone.contains(&t.id));
+            c.gate.held.retain(|id, _| !gone.contains(id));
+            save_queue(&queue_path(d.port, &c.info.id), &c.queue);
+            for id in gone {
+                push(d.port, c, Event::Unqueued { id });
+            }
+            c.wake.notify_one();
+        }
+    }
+    let _ = d.changed.send(());
+    Ok(())
 }
 
 fn tree_path(port: u16) -> PathBuf {
@@ -3269,6 +3778,7 @@ mod tests {
             text: text.into(),
             from: None,
             attention: false,
+            by: None,
         };
         let assistant = |text: &str| Event::Text { text: text.into() };
         let long = "é".repeat(500);
@@ -3366,6 +3876,10 @@ mod tests {
             changed: broadcast::channel(1).0,
             usage: Default::default(),
             pull_requests: Default::default(),
+            members: Default::default(),
+            owner: Arc::new("rick".into()),
+            present: Default::default(),
+            typing: broadcast::channel(1).0,
         };
         for mut i in [info("root", None, true), info("kid", Some("root"), true)] {
             i.workspace = Some(i.id.clone());
@@ -3466,6 +3980,10 @@ mod tests {
             changed: broadcast::channel(1).0,
             usage: Default::default(),
             pull_requests: Default::default(),
+            members: Default::default(),
+            owner: Arc::new("rick".into()),
+            present: Default::default(),
+            typing: broadcast::channel(1).0,
         };
         let mut mirror = info("w", None, true);
         mirror.watch = true;
@@ -3514,6 +4032,10 @@ mod tests {
             changed: broadcast::channel(8).0,
             usage: Default::default(),
             pull_requests: Default::default(),
+            members: Default::default(),
+            owner: Arc::new("rick".into()),
+            present: Default::default(),
+            typing: broadcast::channel(1).0,
         };
         let mut original = info("switch", None, true);
         original.cwd = dir.join("absent"); // the incoming runner fails without opening either CLI
@@ -3605,6 +4127,10 @@ mod tests {
             changed: broadcast::channel(1).0,
             usage: Default::default(),
             pull_requests: Default::default(),
+            members: Default::default(),
+            owner: Arc::new("rick".into()),
+            present: Default::default(),
+            typing: broadcast::channel(1).0,
         };
         d.tree.lock().unwrap().workspaces = vec![Workspace {
             id: "w".into(),
@@ -3725,6 +4251,10 @@ mod tests {
             changed: broadcast::channel(1).0,
             usage: Default::default(),
             pull_requests: Default::default(),
+            members: Default::default(),
+            owner: Arc::new("rick".into()),
+            present: Default::default(),
+            typing: broadcast::channel(1).0,
         };
         d.tree.lock().unwrap().workspaces = vec![ws("main", None, &m), ws("w", Some("feat"), &wt)];
         assert!(delete_workspace(&d, "main").is_err());
@@ -3779,6 +4309,10 @@ mod tests {
             changed: broadcast::channel(1).0,
             usage: Default::default(),
             pull_requests: Default::default(),
+            members: Default::default(),
+            owner: Arc::new("rick".into()),
+            present: Default::default(),
+            typing: broadcast::channel(1).0,
         };
         let mut mirror = info("c", None, true);
         (mirror.watch, mirror.conductor) = (true, true);
@@ -3818,6 +4352,10 @@ mod tests {
             changed: broadcast::channel(1).0,
             usage: Default::default(),
             pull_requests: Default::default(),
+            members: Default::default(),
+            owner: Arc::new("rick".into()),
+            present: Default::default(),
+            typing: broadcast::channel(1).0,
         };
         let wake: Arc<tokio::sync::Notify> = Default::default();
         let chat = Chat {
@@ -3846,6 +4384,7 @@ mod tests {
             text: text.into(),
             from: None,
             attention: false,
+            by: None,
             notes: vec![],
         };
         enqueue(&d, "q", turn("m1", "one")).unwrap();
@@ -3854,11 +4393,11 @@ mod tests {
             d.chats.lock().unwrap()["q"].info.status,
             Some(ChatStatus::Backlog)
         );
-        hold(&d, "q", "m1").unwrap();
+        hold(&d, None, "q", "m1").unwrap();
         assert!(tokio::time::timeout(soon, inbox.recv()).await.is_err()); // m1 held, m2 waits behind it
-        edit(&d, "q", "m1", Some("uno".into())).unwrap();
+        edit(&d, None, "q", "m1", Some("uno".into())).unwrap();
         assert_eq!(inbox.recv().await.unwrap().text, "uno");
-        assert!(hold(&d, "q", "m1").is_err()); // handed to the runner: too late
+        assert!(hold(&d, None, "q", "m1").is_err()); // handed to the runner: too late
         record(
             &d,
             "q",
@@ -3867,13 +4406,14 @@ mod tests {
                 text: "uno".into(),
                 from: None,
                 attention: false,
+                by: None,
             },
         );
         assert_eq!(
             d.chats.lock().unwrap()["q"].info.status,
             Some(ChatStatus::InProgress)
         );
-        unqueue(&d, "q", "m2").unwrap();
+        unqueue(&d, None, "q", "m2").unwrap();
         assert!(tokio::time::timeout(soon, inbox.recv()).await.is_err()); // nothing left
         d.chats.lock().unwrap().remove("q");
     }
@@ -3889,6 +4429,10 @@ mod tests {
             changed: broadcast::channel(1).0,
             usage: Default::default(),
             pull_requests: Default::default(),
+            members: Default::default(),
+            owner: Arc::new("rick".into()),
+            present: Default::default(),
+            typing: broadcast::channel(1).0,
         };
         let (live, mut events) = broadcast::channel(8);
         let chat = Chat {
@@ -3934,6 +4478,10 @@ mod tests {
             changed: broadcast::channel(1).0,
             usage: Default::default(),
             pull_requests: Default::default(),
+            members: Default::default(),
+            owner: Arc::new("rick".into()),
+            present: Default::default(),
+            typing: broadcast::channel(1).0,
         };
         let chat = Chat {
             info: info("t", None, true),
@@ -3992,6 +4540,10 @@ mod tests {
             changed: broadcast::channel(1).0,
             usage: Default::default(),
             pull_requests: Default::default(),
+            members: Default::default(),
+            owner: Arc::new("rick".into()),
+            present: Default::default(),
+            typing: broadcast::channel(1).0,
         };
         for id in ["one", "two"] {
             let chat = Chat {
@@ -4060,6 +4612,25 @@ mod tests {
         assert!(!revive(old).running);
     }
 
+    #[test]
+    fn crowded_tasks_get_a_soft_warning() {
+        let todo = |agents: &[&str]| Todo {
+            title: "WP5 transport".into(),
+            status: crate::event::TodoStatus::Running,
+            agents: agents.iter().map(|a| a.to_string()).collect(),
+            note: None,
+        };
+        let mut a = info("c1", Some("p"), true);
+        a.name = "transport-choice".into();
+        let b = info("c2", Some("p"), true);
+        let live = [&a, &b];
+        assert_eq!(crowded(&[todo(&["transport-choice", "gone"])], &live), "");
+        assert_eq!(
+            crowded(&[todo(&["transport-choice", "c2"])], &live),
+            "\nnote: \"WP5 transport\" has 2 running agents (transport-choice, c2); keep at most one running per task."
+        );
+    }
+
     fn temp(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("faden-{name}-{}", random_hex(4)))
     }
@@ -4079,6 +4650,10 @@ mod tests {
             changed: broadcast::channel(1).0,
             usage: Default::default(),
             pull_requests: Default::default(),
+            members: Default::default(),
+            owner: Arc::new("rick".into()),
+            present: Default::default(),
+            typing: broadcast::channel(1).0,
         };
         d.tree.lock().unwrap().repos = vec![crate::tree::Repo {
             id: "r".into(),
@@ -4107,7 +4682,7 @@ mod tests {
                 "type": "read_file", "chat": "a", "id": "request", "path": path,
             }))
             .unwrap();
-            assert!(handle(&d, request, &out).is_none());
+            assert!(handle(&d, &owner(), request, &out).is_none());
             let reply = rx.recv().await.unwrap();
             assert_eq!(
                 serde_json::to_value(reply).unwrap(),
@@ -4122,7 +4697,7 @@ mod tests {
             id: "missing".into(),
             path: "missing.txt".into(),
         };
-        assert!(handle(&d, missing, &out).is_none());
+        assert!(handle(&d, &owner(), missing, &out).is_none());
         assert!(
             matches!(rx.recv().await, Some(ServerMsg::FilePreview { id, result: Err(error) })
             if id == "missing" && error.starts_with("cannot read file:"))
@@ -4134,7 +4709,7 @@ mod tests {
             id: "outside".into(),
             path: outside.clone(),
         };
-        assert!(handle(&d, request, &out).is_none());
+        assert!(handle(&d, &owner(), request, &out).is_none());
         assert!(
             matches!(rx.recv().await, Some(ServerMsg::FilePreview { result: Err(error), .. })
             if error.starts_with("only files in project folders"))
@@ -4155,7 +4730,7 @@ mod tests {
             id: "dropped".into(),
             path: dropped,
         };
-        assert!(handle(&d, request, &out).is_none());
+        assert!(handle(&d, &owner(), request, &out).is_none());
         assert!(matches!(
             rx.recv().await,
             Some(ServerMsg::FilePreview { result: Ok(_), .. })
@@ -4194,6 +4769,7 @@ mod tests {
             text: "hi".into(),
             from: None,
             attention: false,
+            by: None,
         };
         let done = Event::TurnCompleted { usage: None };
         let stopped = Event::Stopped { error: None };
@@ -4249,6 +4825,7 @@ mod tests {
             turns: vec![turn("1"), turn("2")],
             notes: vec!["n".into()],
             todos_unseen: true,
+            roster: String::new(),
         };
         save_queue(&path, &queue);
         let back = load_queue(&path);
@@ -4258,11 +4835,148 @@ mod tests {
         std::fs::remove_file(path).unwrap();
     }
 
+    fn owner() -> Who {
+        Who {
+            name: "rick".into(),
+            share: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn members_send_named_and_a_kick_drops_their_queue() {
+        let tree: Tree = serde_json::from_value(serde_json::json!({
+            "projects": [{"id": "p1", "name": "a", "repos": []}],
+            "workspaces": [
+                {"id": "w1", "project": "p1", "name": "main", "branch": null, "path": "/a"},
+                {"id": "w2", "project": "p2", "name": "main", "branch": null, "path": "/b"}]
+        }))
+        .unwrap();
+        let d = Daemon {
+            chats: Default::default(),
+            tree: Arc::new(Mutex::new(tree)),
+            token: Default::default(),
+            settings: Default::default(),
+            port: 0,
+            changed: broadcast::channel(16).0,
+            usage: Default::default(),
+            pull_requests: Default::default(),
+            members: Default::default(),
+            owner: Arc::new("rick".into()),
+            present: Default::default(),
+            typing: broadcast::channel(1).0,
+        };
+        for (id, ws) in [("mp-shared", "w1"), ("mp-other", "w2")] {
+            let chat = Chat {
+                info: ChatInfo {
+                    workspace: Some(ws.into()),
+                    ..info(id, None, true)
+                },
+                name_request: None,
+                log: vec![],
+                live: broadcast::channel(8).0,
+                wake: Default::default(),
+                gate: Gate::default(),
+                queue: Queue::default(),
+                approvals: HashMap::new(),
+                token: String::new(),
+            };
+            d.chats.lock().unwrap().insert(id.into(), chat);
+        }
+        let scope = Scope::Project("p1".into());
+        add_member(&d, "Bob".into(), Role::Drive, scope.clone()).unwrap();
+        add_member(&d, "Cy".into(), Role::Watch, scope.clone()).unwrap();
+        assert!(add_member(&d, "bob".into(), Role::Watch, scope).is_err()); // taken
+        let as_member = |name: &str| {
+            let m = d
+                .members
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|m| m.member.name == name)
+                .cloned();
+            Who {
+                name: name.into(),
+                share: m.map(|m| m.member),
+            }
+        };
+        let (bob, cy) = (as_member("Bob"), as_member("Cy"));
+        let send = |chat: &str, id: &str| -> ClientMsg {
+            serde_json::from_value(serde_json::json!(
+                {"type": "send", "chat": chat, "id": id, "text": "hi"}))
+            .unwrap()
+        };
+        // Checked first: Cy watches, nobody but the owner sees the other project.
+        assert!(check(&d, &cy, &send("mp-shared", "x")).is_err());
+        assert_eq!(
+            check(&d, &bob, &send("mp-other", "x")),
+            Err("no chat mp-other".into())
+        );
+        assert!(check(&d, &bob, &ClientMsg::Shutdown).is_err());
+        let ServerMsg::Chats {
+            chats, me, members, ..
+        } = list(&d, &bob)
+        else {
+            panic!()
+        };
+        assert_eq!(
+            chats.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
+            ["mp-shared"]
+        );
+        assert_eq!(me.unwrap().name, "Bob");
+        assert!(members.is_empty());
+
+        let (out, _rx) = mpsc::unbounded_channel();
+        assert!(check(&d, &bob, &send("mp-shared", "b1")).is_ok());
+        assert!(handle(&d, &bob, send("mp-shared", "b1"), &out).is_none());
+        assert!(handle(&d, &owner(), send("mp-shared", "r1"), &out).is_none());
+        // Reusing someone's id is a no-op, not a takeover.
+        assert!(handle(&d, &bob, send("mp-shared", "r1"), &out).is_none());
+        {
+            let chats = d.chats.lock().unwrap();
+            let q = &chats["mp-shared"].queue;
+            assert_eq!(q.turns.len(), 2);
+            let prompt = q.turns[0].prompt();
+            assert!(
+                prompt.starts_with("[faden]: This chat is shared"),
+                "{prompt}"
+            );
+            assert!(prompt.ends_with("[Bob]: hi"), "{prompt}");
+            assert_eq!(q.turns[1].prompt(), "[rick]: hi"); // owner named, intro once
+        }
+        // Bob can't drop the owner's message.
+        assert!(unqueue(&d, Some("Bob"), "mp-shared", "r1").is_err());
+
+        set_member(&d, "Bob", None).unwrap();
+        assert!(resolve(&d, &Principal::Member("gone".into())).is_none());
+        let chats = d.chats.lock().unwrap();
+        let ids: Vec<_> = chats["mp-shared"]
+            .queue
+            .turns
+            .iter()
+            .map(|t| t.id.clone())
+            .collect();
+        assert_eq!(ids, ["r1"]);
+        drop(chats);
+        let late = Turn {
+            id: "b2".into(),
+            by: Some("Bob".into()),
+            ..Default::default()
+        };
+        assert!(enqueue(&d, "mp-shared", late).is_err()); // a frame in flight at the kick
+        set_member(&d, "Cy", None).unwrap();
+    }
+
     #[test]
     fn gate_checks_token_and_origin() {
-        let ok = |q, p, o| gate("t0k", q, p, o, &["https://box.ts.net".into()]);
-        assert_eq!(ok(None, Some("faden, t0k"), None), Ok(()));
-        assert_eq!(ok(Some("t0k"), None, None), Ok(())); // old clients
+        let members = [("m-1".to_string(), members::sha256_hex("b0b"))];
+        let ok = |q, p, o| gate("t0k", &members, q, p, o, &["https://box.ts.net".into()]);
+        let owner = Ok(Principal::Owner);
+        assert_eq!(ok(None, Some("faden, t0k"), None), owner);
+        assert_eq!(ok(Some("t0k"), None, None), owner); // old clients
+        assert_eq!(
+            ok(None, Some("faden, b0b"), None),
+            Ok(Principal::Member("m-1".into()))
+        );
         assert_eq!(ok(None, Some("faden"), None), Err(StatusCode::UNAUTHORIZED));
         assert_eq!(ok(None, None, None), Err(StatusCode::UNAUTHORIZED));
         assert_eq!(
@@ -4270,14 +4984,20 @@ mod tests {
             Err(StatusCode::UNAUTHORIZED)
         );
         let p = Some("faden,t0k");
-        assert_eq!(ok(None, p, Some("http://localhost:3000")), Ok(()));
-        assert_eq!(ok(None, p, Some("https://box.ts.net")), Ok(()));
+        assert_eq!(ok(None, p, Some("http://localhost:3000")), owner);
+        assert_eq!(ok(None, p, Some("https://box.ts.net")), owner);
         assert_eq!(
             ok(None, p, Some("https://evil.example")),
             Err(StatusCode::FORBIDDEN)
         );
         let suffix = Some("https://box.ts.net.evil.example");
         assert_eq!(ok(None, p, suffix), Err(StatusCode::FORBIDDEN));
+        // A member's token is refused cross-site too.
+        let b = Some("faden, b0b");
+        assert_eq!(
+            ok(None, b, Some("https://evil.example")),
+            Err(StatusCode::FORBIDDEN)
+        );
     }
 
     #[test]

@@ -318,6 +318,7 @@ pub fn history_from(rollout: &str) -> Vec<Event> {
                     text: text(),
                     from: None,
                     attention: false,
+                    by: None,
                 }],
                 Some("AgentMessage") => vec![Event::Text { text: text() }],
                 _ => {
@@ -815,6 +816,7 @@ mod tests {
                     text: "hi".into(),
                     from: None,
                     attention: false,
+                    by: None,
                 },
                 started("c1", "command", json!({"command": "ls"})),
                 done("c1", "a.txt"),

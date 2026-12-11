@@ -1,7 +1,7 @@
 //! Portable conversation history for a new harness.
 
 use crate::event::Event;
-use crate::proto::sub_agent_line;
+use crate::proto::{human_line, sub_agent_line};
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -14,9 +14,10 @@ pub enum Message {
 pub fn transcript(log: &[Event]) -> Vec<Message> {
     log.iter()
         .filter_map(|event| match event {
-            Event::User { text, from, .. } => Some(Message::User(match from {
-                Some(from) => sub_agent_line(from, text),
-                None => text.clone(),
+            Event::User { text, from, by, .. } => Some(Message::User(match (from, by) {
+                (Some(from), _) => sub_agent_line(from, text),
+                (None, Some(by)) => human_line(by, text),
+                (None, None) => text.clone(),
             })),
             Event::Text { text } => Some(Message::Assistant(text.clone())),
             Event::ToolStarted { id, name, input } => Some(Message::Assistant(format!(
@@ -68,6 +69,7 @@ mod tests {
                 text: "Run again".into(),
                 from: None,
                 attention: false,
+                by: None,
             },
         ];
         let history = transcript(&log);

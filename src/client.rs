@@ -2,6 +2,7 @@
 
 use crate::daemon::{PROTOCOL, random_hex, token_path};
 use crate::event::{Event, TodoOp};
+use crate::members::{Role, Scope};
 use crate::proto::{ChatStatus, ClientMsg, Harness, ServerMsg};
 use anyhow::{Context, bail};
 use futures_util::{SinkExt, StreamExt};
@@ -315,4 +316,51 @@ pub async fn watch(port: u16, chat: String, after: u64) -> anyhow::Result<()> {
             }
         }
     }
+}
+
+/// Share a project or workspace; prints the member's web UI link (their token, shown once).
+pub async fn member_add(port: u16, name: String, role: Role, scope: Scope) -> anyhow::Result<()> {
+    let mut conn = Conn::open(port, false).await?;
+    conn.send(ClientMsg::AddMember { name, role, scope })
+        .await?;
+    loop {
+        if let ServerMsg::MemberAdded { name, token } = conn.recv().await? {
+            let machine = name.replace(' ', "-");
+            out(format_args!(
+                "http://localhost:3000/#d={machine}:{port}:{token}"
+            ));
+            return Ok(());
+        }
+    }
+}
+
+/// Print every share, then the project and workspace ids to share.
+pub async fn member_ls(port: u16) -> anyhow::Result<()> {
+    let mut conn = Conn::open(port, false).await?;
+    conn.send(ClientMsg::List).await?;
+    let ServerMsg::Chats { members, tree, .. } = conn.recv().await? else {
+        bail!("unexpected reply");
+    };
+    for m in members {
+        out(serde_json::to_string(&m)?);
+    }
+    for p in tree.projects {
+        out(format_args!("project\t{}\t{}", p.id, p.name));
+    }
+    for w in tree.workspaces {
+        out(format_args!(
+            "workspace\t{}\t{}\t{}",
+            w.id,
+            w.name,
+            w.path.display()
+        ));
+    }
+    Ok(())
+}
+
+/// Change a member's role, or kick them with `None`.
+pub async fn member_set(port: u16, name: String, role: Option<Role>) -> anyhow::Result<()> {
+    let mut conn = Conn::open(port, false).await?;
+    conn.send(ClientMsg::SetMember { name, role }).await?;
+    conn.recv().await.map(|_| ())
 }

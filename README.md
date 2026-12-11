@@ -68,6 +68,18 @@ the token is. `/mcp` is not reachable this way. Default relays are n0's public o
 and testing"); set your own with `{"relay": "https://relay.example.com"}` in `~/.faden/settings.json`
 (no trailing dot: WebKit rejects it). Build without it: `cargo build --no-default-features`.
 
+Members (several people, one machine): `faden member add Bob --role drive --project <id>` (or
+`--workspace <id>`; `faden member ls` lists ids) prints Bob's link, `#d=Bob:<port>:<token>`; open it
+in another browser profile. Members see only the chats in that project or workspace. **watch**
+reads; **drive** also sends, stops turns and answers cards. Members never create, archive or
+rename chats, edit settings or reach `/mcp`. `faden member role Bob watch` and
+`faden member kick Bob` act at once; a kick drops Bob's queued messages. Messages show their
+author, and in a shared chat the agent reads each one as `[Name]: `, everyone's (the owner's
+included; the owner's name is `"name"` in settings.json, else `$USER`). Only the token's hash is
+kept. Over Iroh only the owner's token works. **A drive member can steer an unsandboxed agent
+into anything the agent can do, minting members or reading the owner's token included**: share
+drive only with people you'd hand your shell, until drive shares get a sandbox.
+
 Approvals: when a harness asks for permission, the web UI shows an Allow / Deny card (denied after 10
 minutes). Claude in `auto` mode rarely asks (its classifier decides itself); `manual` asks for
 anything not already allowed. Faden-managed Codex chats use the daemon user's filesystem and

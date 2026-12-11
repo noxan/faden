@@ -336,7 +336,8 @@ pub fn history_from(transcript: &str) -> Vec<Event> {
             let Ok(v) = serde_json::from_str::<Value>(line) else {
                 return vec![];
             };
-            if v["isSidechain"] == true || v["isMeta"] == true {
+            // A compaction summary is written as a user message but starts no turn.
+            if v["isSidechain"] == true || v["isMeta"] == true || v["isCompactSummary"] == true {
                 return vec![];
             }
             if v["type"] == "system" && v["subtype"] == "turn_duration" {
@@ -349,6 +350,7 @@ pub fn history_from(transcript: &str) -> Vec<Event> {
                         text: text.into(),
                         from: None,
                         attention: false,
+                        by: None,
                     };
                     // A slash command and its output write no `turn_duration`: each closes its own
                     // turn. One that prompts the model reopens it, and `turn_duration` ends that.
@@ -469,6 +471,7 @@ pub async fn run(
     let deny = serde_json::json!({"permissions": {"deny": [
         "Read(~/.faden/token)",
         "Read(~/.faden/*/mcp/**)",
+        "Bash(faden member:*)", // minting members needs the human token too
     ]}});
     cmd.arg("--mcp-config").arg(mcp_file);
     cmd.args([
@@ -753,6 +756,7 @@ mod tests {
                     text: "hi".into(),
                     from: None,
                     attention: false,
+                    by: None,
                 },
                 Event::ToolStarted {
                     id: "t1".into(),
@@ -773,6 +777,7 @@ mod tests {
                     text: "<command-name>/mcp</command-name>".into(),
                     from: None,
                     attention: false,
+                    by: None,
                 },
                 Event::TurnCompleted { usage: None },
                 Event::User {
@@ -780,9 +785,16 @@ mod tests {
                     text: "<local-command-stdout>ok</local-command-stdout>".into(),
                     from: None,
                     attention: false,
+                    by: None,
                 },
                 Event::TurnCompleted { usage: None },
             ]
         );
+    }
+
+    #[test]
+    fn compaction_summary_is_not_a_turn() {
+        let t = r#"{"type":"user","uuid":"c1","isCompactSummary":true,"message":{"role":"user","content":"summary"}}"#;
+        assert!(history_from(t).is_empty());
     }
 }

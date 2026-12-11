@@ -7,26 +7,30 @@ const label = (c: any) => c?.name || c?.cwd?.split("/").pop();
 
 const firstLine = (t: string) => t.trim().split("\n")[0];
 
-export type Todo = { title: string; status: "open" | "running" | "waiting" | "done"; agent?: string; note?: string };
+export type Todo = { title: string; status: "open" | "running" | "waiting" | "done"; agents?: string[]; note?: string };
 
 // A click on a todo's status moves it on: open → running → waiting → done → open.
 export const ORDER: Todo["status"][] = ["open", "running", "waiting", "done"];
 export const nextStatus = (s: Todo["status"]) => ORDER[(ORDER.indexOf(s) + 1) % ORDER.length];
 
-// The chat's todo list, each item linked to its sub-agent row when `agent` names one (by id, or
-// by name, preferring a live one: rows list archived last). `others` are the rows no item names.
+// The chat's todo list, each of an item's `agents` linked to its sub-agent row when it names one
+// (by id, or by name, preferring a live one: rows list archived last), active ones first.
+// `needs` is the first of them that needs a human. `others` are the rows no item names.
 export function todoRows(todos: Todo[], rows: ReturnType<typeof board>, list: any[]) {
-  const items = todos.map((t) => ({
-    ...t,
-    sub: rows.find((r) => r.id === t.agent) ?? rows.find((r) => label(list.find((c) => c.id === r.id)) === t.agent),
-  }));
-  return { items, others: rows.filter((r) => !items.some((t) => t.sub === r)) };
+  const find = (a: string) => rows.find((r) => r.id === a) ?? rows.find((r) => label(list.find((c) => c.id === r.id)) === a);
+  const items = todos.map((t) => {
+    // The active (non-archived) agent first; the rest keep the agent's order.
+    const active = (a: { sub?: { state: string } }) => (a.sub && a.sub.state !== "archived" ? 0 : 1);
+    const who = (t.agents ?? []).map((name) => ({ name, sub: find(name) })).sort((a, b) => active(a) - active(b));
+    return { ...t, who, needs: who.find((a) => a.sub?.attention)?.sub };
+  });
+  return { items, others: rows.filter((r) => !items.some((t) => t.who.some((a) => a.sub === r))) };
 }
 
 // The parent's todo that names sub-agent `c`, if any: its right-click menu sets that todo's status.
 export function todoOf(c: any, list: any[]) {
   const p = list.find((x) => x.id === c.parent);
-  return p && todoRows(p.todos ?? [], board([], list, p.id), list).items.find((t) => t.sub?.id === c.id);
+  return p && todoRows(p.todos ?? [], board([], list, p.id), list).items.find((t) => t.who.some((a) => a.sub?.id === c.id));
 }
 
 // One row per direct sub-agent of `parent`, from the chat list and the parent's events.

@@ -8,6 +8,7 @@ mod github;
 mod handoff;
 mod install;
 mod mcp;
+mod members;
 mod proto;
 #[cfg(feature = "iroh")]
 mod remote;
@@ -16,6 +17,7 @@ mod trial;
 mod version;
 
 use clap::{Parser, Subcommand};
+use members::{Role, Scope};
 use proto::{ChatStatus, Harness};
 use std::path::PathBuf;
 
@@ -107,7 +109,7 @@ enum Cmd {
     /// Send a message to a chat and print its turn.
     Send { chat: String, message: String },
     /// Edit a chat's todo list as a human; the agent is told with its next message.
-    /// OP is JSON, e.g. '{"kind":"add","title":"x"}' (also rename, status, delete).
+    /// OP is JSON, e.g. '{"kind":"add","title":"x"}' (also rename, status, delete, assign).
     Todo { chat: String, op: String },
     /// Print this daemon's Iroh address, for `faden connect` on another machine.
     #[cfg(feature = "iroh")]
@@ -124,6 +126,11 @@ enum Cmd {
         #[arg(long, default_value_t = 7791)]
         local: u16,
     },
+    /// Share a project or workspace with another person on this machine.
+    Member {
+        #[command(subcommand)]
+        cmd: MemberCmd,
+    },
     /// Print a chat's events, then follow live.
     Watch {
         chat: String,
@@ -131,6 +138,31 @@ enum Cmd {
         #[arg(long, default_value_t = 0)]
         after: u64,
     },
+}
+
+#[derive(Subcommand)]
+enum MemberCmd {
+    /// Add a member and print their web UI link (it holds their token: send it privately).
+    Add {
+        /// Shown to others and to the agent as `[name]: `.
+        name: String,
+        #[arg(long)]
+        role: Role,
+        #[arg(
+            long,
+            conflicts_with = "workspace",
+            required_unless_present = "workspace"
+        )]
+        project: Option<String>,
+        #[arg(long)]
+        workspace: Option<String>,
+    },
+    /// List members, then the project and workspace ids to share.
+    Ls,
+    /// Change a member's role; it applies at once.
+    Role { name: String, role: Role },
+    /// Remove a member: their link stops working and their queued messages are dropped.
+    Kick { name: String },
 }
 
 #[derive(Subcommand)]
@@ -190,6 +222,23 @@ async fn main() {
         Cmd::Todo { chat, op } => match serde_json::from_str(&op) {
             Ok(op) => client::todo(port, chat, op).await,
             Err(e) => Err(anyhow::anyhow!("bad op: {e}")),
+        },
+        Cmd::Member { cmd } => match cmd {
+            MemberCmd::Add {
+                name,
+                role,
+                project,
+                workspace,
+            } => {
+                let scope = match (project, workspace) {
+                    (Some(p), _) => Scope::Project(p),
+                    (None, w) => Scope::Workspace(w.unwrap_or_default()),
+                };
+                client::member_add(port, name, role, scope).await
+            }
+            MemberCmd::Ls => client::member_ls(port).await,
+            MemberCmd::Role { name, role } => client::member_set(port, name, Some(role)).await,
+            MemberCmd::Kick { name } => client::member_set(port, name, None).await,
         },
         Cmd::Watch { chat, after } => client::watch(port, chat, after).await,
         #[cfg(feature = "iroh")]
