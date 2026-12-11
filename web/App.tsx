@@ -3,6 +3,7 @@ import { marked } from "marked";
 import DOMPurify from "dompurify";
 import { board, nextStatus, stateOf, type Todo, todoRows } from "./board";
 import { group } from "./group";
+import { slash } from "./slash";
 import { away, onMain, sidebar, tryActions } from "./sidebar";
 import { type Ev, type Usage, PAGE, editOutbox, getVersion, isOpen, machines, open, outbox, post, restore, s, send, showSettings, subscribe } from "./store";
 
@@ -671,6 +672,8 @@ function Compose() {
     if (!s.current || (!text && !files.length)) return;
     if (files.reduce((n, f) => n + f.size, 0) > MAX_UPLOAD) return alert("Files over 10 MB in one message can't be sent.");
     const { m, id } = s.current;
+    const cmd = !files.length && slash(text, id);
+    if (cmd) return send(m, cmd), setText("");
     const data = await Promise.all(files.map(async (f) => ({ name: f.name, data: await base64(f) })));
     post(m, { type: "send", chat: id, id: crypto.randomUUID(), text, files: data }); // offline: waits in the outbox
     setText("");
@@ -748,7 +751,7 @@ function Compose() {
         />
         <textarea
           id="message"
-          placeholder={s.current && !s.current.m.up ? `${s.current.m.name} is offline; messages wait` : "Message"}
+          placeholder={s.current && !s.current.m.up ? `${s.current.m.name} is offline; messages wait` : "Message, or /stop, /archive"}
           autoFocus
           rows={Math.min(8, text.split("\n").length)}
           value={text}
