@@ -19,3 +19,22 @@ export function presence(online: Present[], typing: Record<string, number>, me: 
 
 // May this connection edit or drop a queued message? The daemon checks again.
 export const mayTouch = (me: Me, by: string | undefined) => me === null || me.name === by;
+
+type Tree = { projects: { id: string; name: string }[]; workspaces: { id: string; project: string; name: string; branch: string | null }[] };
+export type ShareScope = { kind: "project" | "workspace"; id: string; label: string };
+
+// What a member can be shared on: each project, then its worktrees (main is the project itself).
+export function shareScopes(tree: Tree): ShareScope[] {
+  return tree.projects.flatMap((p) => [
+    { kind: "project" as const, id: p.id, label: p.name },
+    ...tree.workspaces
+      .filter((w) => w.project === p.id && w.branch)
+      .map((w) => ({ kind: "workspace" as const, id: w.id, label: `${p.name} / ${w.name}` })),
+  ]);
+}
+
+// "vera" or "vera / riga" for a member's scope; the bare id if it's gone.
+export function scopeLabel(tree: Tree, scope: Record<string, string>): string {
+  const [kind, id] = Object.entries(scope)[0] ?? ["", ""];
+  return shareScopes(tree).find((x) => x.kind === kind && x.id === id)?.label ?? `${kind} ${id}`;
+}

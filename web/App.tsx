@@ -7,7 +7,7 @@ import { harnessName, switchActions, switchTargets } from "./handoff";
 import { slash, suggest, type Suggestion } from "./slash";
 import { away, CHAT_STATUSES, type ChatStatus, effectiveStatus, onMain, sidebar, tryActions } from "./sidebar";
 import { type Ev, type Machine, type Usage, PAGE, closePreview, editOutbox, getVersion, isOpen, machines, open, outbox, post, previewFile, restore, s, send, showSettings, subscribe, typing } from "./store";
-import { mayTouch, presence } from "./people";
+import { mayTouch, presence, scopeLabel, shareScopes } from "./people";
 import { versionStatus } from "./version";
 
 // Only components here, so Fast Refresh swaps edits in place and keeps their state.
@@ -869,21 +869,8 @@ function Settings() {
           {m.name}{m.version && ` · ${m.version.version}`}{" · "}{versionStatus(m.up, m.version)}
         </div>
       ))}
-      {machines.some((m) => m.members.length > 0) && <h3>Members</h3>}
-      {machines.flatMap((m) =>
-        m.members.map((x) => (
-          <div className="usage" key={m.name + x.name}>
-            {`${x.name} · ${Object.entries(x.scope).map(([k, v]) => `${k} ${v}`).join("")} · `}
-            <select value={x.role} disabled={!m.up} onChange={(e) => send(m, { type: "set_member", name: x.name, role: e.target.value })}>
-              <option value="watch">watch</option>
-              <option value="drive">drive</option>
-            </select>{" "}
-            <button disabled={!m.up} onClick={() => confirm(`Remove ${x.name}? Their link stops working.`) && send(m, { type: "set_member", name: x.name, role: null })}>
-              Remove
-            </button>
-          </div>
-        )),
-      )}
+      {machines.some((m) => !m.me) && <h3>Members</h3>}
+      {machines.filter((m) => !m.me).map((m) => <Members key={m.name} m={m} />)}
       <h3>Usage</h3>
       {machines.map((m) =>
         ["claude", "codex"].map((harness) => (
@@ -891,6 +878,49 @@ function Settings() {
         )),
       )}
     </div>
+  );
+}
+
+// People sharing this machine's projects: add (the link shows once), change role, remove.
+function Members({ m }: { m: Machine }) {
+  const scopes = shareScopes(m.tree);
+  const [name, setName] = useState("");
+  const [role, setRole] = useState("watch");
+  const [scope, setScope] = useState(0);
+  const add = (ev: FormEvent) => {
+    ev.preventDefault();
+    const { kind, id } = scopes[scope];
+    send(m, { type: "add_member", name: name.trim(), role, scope: { [kind]: id } });
+    setName("");
+  };
+  return (
+    <>
+      {m.members.map((x) => (
+        <div className="usage" key={x.name}>
+          {`${machines.length > 1 ? `${m.name} · ` : ""}${x.name} · ${scopeLabel(m.tree, x.scope)} · `}
+          <select value={x.role} disabled={!m.up} onChange={(e) => send(m, { type: "set_member", name: x.name, role: e.target.value })}>
+            <option value="watch">watch</option>
+            <option value="drive">drive</option>
+          </select>{" "}
+          <button disabled={!m.up} onClick={() => confirm(`Remove ${x.name}? Their link stops working.`) && send(m, { type: "set_member", name: x.name, role: null })}>
+            Remove
+          </button>
+        </div>
+      ))}
+      {scopes.length > 0 && (
+        <form onSubmit={add}>
+          <input placeholder="Name" required maxLength={32} value={name} onChange={(e) => setName(e.target.value)} />
+          <select value={role} onChange={(e) => setRole(e.target.value)} title="watch reads; drive also sends and answers cards">
+            <option value="watch">watch</option>
+            <option value="drive">drive</option>
+          </select>
+          <select value={scope} onChange={(e) => setScope(+e.target.value)}>
+            {scopes.map((x, i) => <option key={x.id} value={i}>{x.label}</option>)}
+          </select>
+          <button disabled={!m.up}>{`Share${machines.length > 1 ? ` on ${m.name}` : ""}`}</button>
+        </form>
+      )}
+    </>
   );
 }
 
