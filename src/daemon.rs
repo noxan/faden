@@ -537,6 +537,27 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
                 events: c.log[start..end].to_vec(),
             })
         }
+        ClientMsg::ReadFile { chat, id, path } => {
+            let cwd = d
+                .chats
+                .lock()
+                .unwrap()
+                .get(&chat)
+                .map(|c| c.info.cwd.clone());
+            let Some(cwd) = cwd else {
+                return Some(ServerMsg::FilePreview {
+                    id,
+                    result: Err(format!("no chat {chat}")),
+                });
+            };
+            // Any path the daemon's user can read: the token holder's agents already have that reach.
+            let out = out.clone();
+            tokio::task::spawn_blocking(move || {
+                let result = preview_file(&cwd.join(expand(&path)));
+                let _ = out.send(ServerMsg::FilePreview { id, result });
+            });
+            None
+        }
         ClientMsg::Approve {
             chat,
             id,
@@ -1135,8 +1156,46 @@ fn runner_stopped(d: &Daemon, id: &str, token: &str, error: Option<String>) {
     }
 }
 
-/// Most a message may carry; base64 in one WebSocket frame must stay under axum's 16 MiB.
-const MAX_UPLOAD: usize = 10 << 20;
+/// Base64-encoded files must fit in one WebSocket frame.
+const MAX_FILE_BYTES: usize = 10 << 20;
+
+fn preview_file(path: &Path) -> Result<Upload, String> {
+    let failed = |e| format!("cannot read file: {e}");
+    let resolved = path.canonicalize().map_err(failed)?;
+    if !resolved.metadata().map_err(failed)?.is_file() {
+        return Err("only regular files can be previewed".into());
+    }
+    // A file can be replaced between checking its type and opening it.
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(resolved)
+        .map_err(failed)?;
+    let meta = file.metadata().map_err(failed)?;
+    if !meta.is_file() {
+        return Err("only regular files can be previewed".into());
+    }
+    let limit = MAX_FILE_BYTES as u64;
+    if meta.len() > limit {
+        return Err("files over 10 MiB cannot be previewed".into());
+    }
+    let mut bytes = vec![];
+    file.take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(failed)?;
+    if bytes.len() > MAX_FILE_BYTES {
+        return Err("files over 10 MiB cannot be previewed".into());
+    }
+    let name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    Ok(Upload {
+        name,
+        data: base64::engine::general_purpose::STANDARD.encode(bytes),
+    })
+}
 
 /// Save a message's files under the state dir and list their paths after its text.
 fn attach(d: &Daemon, chat: &str, text: String, files: Vec<Upload>) -> Result<String, String> {
@@ -1154,7 +1213,7 @@ fn attach(d: &Daemon, chat: &str, text: String, files: Vec<Upload>) -> Result<St
             .map_err(|e| format!("{}: not base64: {e}", f.name))?;
         bytes.push(data);
     }
-    if bytes.iter().map(Vec::len).sum::<usize>() > MAX_UPLOAD {
+    if bytes.iter().map(Vec::len).sum::<usize>() > MAX_FILE_BYTES {
         return Err("files over 10 MB in one message".into());
     }
     let dir = state_dir(d.port).join("attachments").join(chat);
@@ -3643,7 +3702,10 @@ mod tests {
         };
         g(&m, &["init", "-q"]);
         g(&m, &["commit", "-q", "--allow-empty", "-m", "init"]);
-        g(&m, &["worktree", "add", "-q", "-b", "feat", wt.to_str().unwrap()]);
+        g(
+            &m,
+            &["worktree", "add", "-q", "-b", "feat", wt.to_str().unwrap()],
+        );
         assert_eq!(left_text(&wt), None);
         g(&wt, &["commit", "-q", "--allow-empty", "-m", "a"]);
         g(&wt, &["commit", "-q", "--allow-empty", "-m", "b"]);
@@ -3949,6 +4011,89 @@ mod tests {
 
     fn temp(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("faden-{name}-{}", random_hex(4)))
+    }
+
+    #[tokio::test]
+    async fn preview_resolves_paths_on_the_chat_machine() {
+        let cwd = temp("preview");
+        std::fs::create_dir(&cwd).unwrap();
+        let file = cwd.join("agent output.txt");
+        std::fs::write(&file, b"hello\n").unwrap();
+        let d = Daemon {
+            chats: Default::default(),
+            tree: Default::default(),
+            token: Default::default(),
+            settings: Default::default(),
+            port: 0,
+            changed: broadcast::channel(1).0,
+            usage: Default::default(),
+            pull_requests: Default::default(),
+        };
+        let mut info = info("a", None, false);
+        info.cwd = cwd.clone();
+        d.chats.lock().unwrap().insert(
+            "a".into(),
+            Chat {
+                info,
+                name_request: None,
+                log: vec![],
+                live: broadcast::channel(1).0,
+                wake: Default::default(),
+                gate: Gate::default(),
+                queue: Queue::default(),
+                approvals: HashMap::new(),
+                token: String::new(),
+            },
+        );
+        let (out, mut rx) = mpsc::unbounded_channel();
+        for path in [PathBuf::from("agent output.txt"), file] {
+            let request = serde_json::from_value(serde_json::json!({
+                "type": "read_file", "chat": "a", "id": "request", "path": path,
+            }))
+            .unwrap();
+            assert!(handle(&d, request, &out).is_none());
+            let reply = rx.recv().await.unwrap();
+            assert_eq!(
+                serde_json::to_value(reply).unwrap(),
+                serde_json::json!({
+                    "type": "file_preview", "id": "request",
+                    "result": { "Ok": { "name": "agent output.txt", "data": "aGVsbG8K" } },
+                }),
+            );
+        }
+        let missing = ClientMsg::ReadFile {
+            chat: "a".into(),
+            id: "missing".into(),
+            path: "missing.txt".into(),
+        };
+        assert!(handle(&d, missing, &out).is_none());
+        assert!(
+            matches!(rx.recv().await, Some(ServerMsg::FilePreview { id, result: Err(error) })
+            if id == "missing" && error.starts_with("cannot read file:"))
+        );
+        std::fs::remove_dir_all(cwd).unwrap();
+    }
+
+    #[test]
+    fn preview_accepts_only_regular_files_up_to_the_limit() {
+        assert_eq!(
+            preview_file(&std::env::temp_dir()).unwrap_err(),
+            "only regular files can be previewed"
+        );
+        let path = temp("preview-size");
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(MAX_FILE_BYTES as u64).unwrap();
+        let preview = preview_file(&path).unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(preview.data)
+            .unwrap();
+        assert_eq!(bytes.len(), MAX_FILE_BYTES);
+        file.set_len(MAX_FILE_BYTES as u64 + 1).unwrap();
+        assert_eq!(
+            preview_file(&path).unwrap_err(),
+            "files over 10 MiB cannot be previewed"
+        );
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

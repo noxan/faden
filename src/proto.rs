@@ -202,6 +202,12 @@ pub enum ClientMsg {
         before_seq: u64,
         limit: u64,
     },
+    /// Read a regular file on the chat's machine. Relative paths start at its cwd.
+    ReadFile {
+        chat: String,
+        id: String,
+        path: PathBuf,
+    },
     /// Answer an `ApprovalRequested` event.
     Approve {
         chat: String,
@@ -367,6 +373,10 @@ pub enum ServerMsg {
         chat: String,
         first_seq: u64,
         events: Vec<Event>,
+    },
+    FilePreview {
+        id: String,
+        result: Result<Upload, String>,
     },
     Error {
         message: String,

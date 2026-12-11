@@ -776,6 +776,7 @@ dependencies = [
  "clap",
  "futures-util",
  "iroh",
+ "libc",
  "serde",
  "serde_json",
  "tokio",
