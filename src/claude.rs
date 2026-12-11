@@ -171,6 +171,8 @@ pub struct Terminal {
     pub busy: bool,
     /// Waits for the human: a question, plan or permission.
     pub waiting: bool,
+    /// Conductor's workspace status, if one faden knows.
+    pub status: Option<crate::proto::ChatStatus>,
 }
 
 /// The sessions open in a terminal here, from `~/.claude/sessions/<pid>.json`.
@@ -207,6 +209,7 @@ pub fn terminals() -> Vec<Terminal> {
                 parent: None,
                 busy: false,
                 waiting: false,
+                status: None,
             })
         })
         .collect()

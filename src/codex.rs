@@ -265,6 +265,7 @@ fn pair(procs: &[Tui], threads_json: &str, now: u64) -> Vec<Terminal> {
                 parent: None,
                 busy: false,
                 waiting: false,
+                status: None,
             })
         })
         .collect()

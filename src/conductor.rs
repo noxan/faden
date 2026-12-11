@@ -1,7 +1,7 @@
 //! Conductor (conductor.build): the Claude and Codex sessions of its open workspaces, from its database.
 
 use crate::claude::{Terminal, check_session_id};
-use crate::proto::Harness;
+use crate::proto::{ChatStatus, Harness};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -19,7 +19,7 @@ const QUERY: &str = "select s.claude_session_id as session, s.agent_type as agen
         or coalesce(json_array_length(json_extract(st.live_state, '$.activeQuestions')), 0) > 0
         or json_extract(st.live_state, '$.activeUserInteraction') is not null
         or json_extract(st.live_state, '$.proposedPlan') is not null as waiting,
-    coalesce(w.manual_status, w.derived_status) in ('done', 'canceled') as done
+    coalesce(w.manual_status, w.derived_status) as status
     from sessions s join workspaces w on s.workspace_id = w.id
     left join session_state st on st.session_id = s.id
     where w.state = 'ready' and s.agent_type in ('claude', 'codex') and s.claude_session_id is not null
@@ -118,8 +118,12 @@ fn parse(json: &str) -> Vec<Terminal> {
                     .map(Into::into),
                 busy: r["busy"] == 1,
                 waiting: r["waiting"] == 1,
+                status: r["status"].as_str().and_then(status),
             })
-            .map(|t| (t, r["done"] == 1))
+            .map(|t| {
+                let done = matches!(t.status, Some(ChatStatus::Done | ChatStatus::Canceled));
+                (t, done)
+            })
         })
         .collect();
     let mut keep: HashSet<String> = all
@@ -145,6 +149,18 @@ fn parse(json: &str) -> Vec<Terminal> {
         .map(|(t, _)| t)
         .filter(|t| keep.contains(&t.session))
         .collect()
+}
+
+/// Conductor's workspace status as faden's; none for one faden doesn't know.
+fn status(s: &str) -> Option<ChatStatus> {
+    Some(match s {
+        "backlog" | "todo" => ChatStatus::Backlog,
+        "in-progress" => ChatStatus::InProgress,
+        "in-review" => ChatStatus::InReview,
+        "done" => ChatStatus::Done,
+        "canceled" | "cancelled" => ChatStatus::Canceled,
+        _ => return None,
+    })
 }
 
 /// Open the chat of Claude session `session` in Conductor, through its deep link.
@@ -194,15 +210,28 @@ mod tests {
         assert!(s[0].conductor && s[0].busy && !s[0].waiting);
         assert!(matches!(s[0].harness, Harness::Codex));
         assert_eq!(s[0].parent.as_deref(), Some("p-1"));
+        assert_eq!(s[0].status, None);
+    }
+
+    #[test]
+    fn statuses() {
+        assert_eq!(status("backlog"), Some(ChatStatus::Backlog));
+        assert_eq!(status("in-progress"), Some(ChatStatus::InProgress));
+        assert_eq!(status("in-review"), Some(ChatStatus::InReview));
+        assert_eq!(status("done"), Some(ChatStatus::Done));
+        assert_eq!(status("canceled"), Some(ChatStatus::Canceled));
+        assert_eq!(status("archived"), None);
+        let rows = r#"[{"session":"a","cwd":"/a","status":"in-review"}]"#;
+        assert_eq!(parse(rows)[0].status, Some(ChatStatus::InReview));
     }
 
     #[test]
     fn done_shows_only_while_it_or_one_below_is_active() {
-        let rows = r#"[{"session":"top","cwd":"/a","done":1},
-            {"session":"mid","cwd":"/b","parent":"top","done":1},
-            {"session":"live","cwd":"/c","parent":"mid","done":1,"busy":1},
-            {"session":"idle","cwd":"/d","done":1},
-            {"session":"open","cwd":"/e","done":0}]"#;
+        let rows = r#"[{"session":"top","cwd":"/a","status":"done"},
+            {"session":"mid","cwd":"/b","parent":"top","status":"done"},
+            {"session":"live","cwd":"/c","parent":"mid","status":"done","busy":1},
+            {"session":"idle","cwd":"/d","status":"done"},
+            {"session":"open","cwd":"/e","status":"in-progress"}]"#;
         let kept: Vec<String> = parse(rows).into_iter().map(|t| t.session).collect();
         assert_eq!(kept, ["top", "mid", "live", "open"]);
     }

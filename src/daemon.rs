@@ -2688,14 +2688,14 @@ async fn discover(d: Daemon) {
                 eprintln!("faden: cannot mirror session {}: {e}", t.session);
             }
         }
-        // Conductor's mirrors take state and parent from Conductor.
+        // Conductor's mirrors take state, parent and work status from Conductor.
         {
             let mut chats = d.chats.lock().unwrap();
             let ids: HashMap<String, String> = chats
                 .values()
                 .filter_map(|c| Some((c.info.session.clone()?, c.info.id.clone())))
                 .collect();
-            let mut moved = false;
+            let mut dirty = false;
             for t in open.iter().filter(|t| t.conductor) {
                 let Some(c) = ids.get(&t.session).and_then(|id| chats.get_mut(id)) else {
                     continue;
@@ -2706,12 +2706,17 @@ async fn discover(d: Daemon) {
                 let parent = t.parent.as_ref().and_then(|p| ids.get(p)).cloned();
                 let state = (parent, t.busy, t.waiting);
                 if (c.info.parent.clone(), c.info.busy, c.info.waiting) != state {
-                    moved |= c.info.parent != state.0;
+                    dirty |= c.info.parent != state.0;
                     (c.info.parent, c.info.busy, c.info.waiting) = state;
                     let _ = d.changed.send(());
                 }
+                if t.status.is_some() && c.info.status != t.status {
+                    dirty = true;
+                    c.info.status = t.status;
+                    let _ = d.changed.send(());
+                }
             }
-            if moved {
+            if dirty {
                 save(d.port, &chats);
             }
         }
