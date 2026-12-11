@@ -38,7 +38,13 @@ fn snapshot(wt: &Path, name: &str) -> Result<String, String> {
 }
 
 /// Show `wt`'s state in `main`. `cur` is main's trial so far; returns the one now in effect.
-pub fn try_on(main: &Path, wt: &Path, id: &str, name: &str, cur: Option<Trial>) -> Result<Trial, String> {
+pub fn try_on(
+    main: &Path,
+    wt: &Path,
+    id: &str,
+    name: &str,
+    cur: Option<Trial>,
+) -> Result<Trial, String> {
     let sha = snapshot(wt, name)?;
     let first = cur.is_none();
     let trial = match cur {
@@ -46,7 +52,10 @@ pub fn try_on(main: &Path, wt: &Path, id: &str, name: &str, cur: Option<Trial>) 
             if dirty(main)? {
                 return Err(DIRTY.into());
             }
-            Trial { workspace: id.into(), ..t }
+            Trial {
+                workspace: id.into(),
+                ..t
+            }
         }
         None => {
             let back = git(main, &["symbolic-ref", "--short", "-q", "HEAD"])
@@ -57,7 +66,11 @@ pub fn try_on(main: &Path, wt: &Path, id: &str, name: &str, cur: Option<Trial>) 
             } else {
                 None
             };
-            Trial { workspace: id.into(), back, stash }
+            Trial {
+                workspace: id.into(),
+                back,
+                stash,
+            }
         }
     };
     if let Err(e) = git(main, &["checkout", "--detach", &sha]) {
@@ -86,7 +99,9 @@ fn restore(main: &Path, t: &Trial) -> Result<Option<String>, String> {
         Ok(None)
     } else {
         git(main, &["stash", "apply", "--index", sha])?;
-        Ok(Some(format!("main's own edits are back; stash {sha} was kept")))
+        Ok(Some(format!(
+            "main's own edits are back; stash {sha} was kept"
+        )))
     }
 }
 
@@ -111,7 +126,18 @@ mod tests {
         let g = |d: &Path, a: &[&str]| {
             git_env(
                 d,
-                &[&["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"], a].concat(),
+                &[
+                    &[
+                        "-c",
+                        "user.name=t",
+                        "-c",
+                        "user.email=t@t",
+                        "-c",
+                        "commit.gpgsign=false",
+                    ],
+                    a,
+                ]
+                .concat(),
                 &[],
             )
             .unwrap()
@@ -121,7 +147,10 @@ mod tests {
         w(&m, "b", "1");
         g(&m, &["add", "."]);
         g(&m, &["commit", "-qm", "init"]);
-        g(&m, &["worktree", "add", "-q", "-b", "feat", wt.to_str().unwrap()]);
+        g(
+            &m,
+            &["worktree", "add", "-q", "-b", "feat", wt.to_str().unwrap()],
+        );
         // Worktree: a commit, a tracked edit, an untracked file.
         w(&wt, "c", "committed");
         g(&wt, &["add", "c"]);
