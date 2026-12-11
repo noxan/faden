@@ -1526,18 +1526,9 @@ fn place(d: &Daemon, cwd: &Path, parent: Option<&str>) -> Option<String> {
         random_hex(4)
     });
     if *tree != before {
-        fill_github(&mut tree);
         save_tree(d.port, &tree);
     }
     ws
-}
-
-/// Look up the GitHub page of repos that have none yet.
-// shortcut: a changed origin isn't picked up once found; refresh on load if that matters.
-fn fill_github(tree: &mut Tree) {
-    for r in tree.repos.iter_mut().filter(|r| r.github.is_none()) {
-        r.github = github_of(&r.path);
-    }
 }
 
 /// Add the repo at `path` (any folder in it) as a one-repo project.
@@ -1550,7 +1541,6 @@ fn add_repo(d: &Daemon, path: &Path) -> Result<(), String> {
         .map_err(|_| format!("{} has no commit yet", g.repo.display()))?;
     let mut tree = d.tree.lock().unwrap();
     tree.add_repo(&g.repo, &mut || random_hex(4));
-    fill_github(&mut tree);
     save_tree(d.port, &tree);
     drop(tree);
     let _ = d.changed.send(());
@@ -2810,7 +2800,11 @@ fn list(d: &Daemon) -> ServerMsg {
         .values()
         .map(|c| c.info.clone())
         .collect();
-    let tree = d.tree.lock().unwrap().clone();
+    let mut tree = d.tree.lock().unwrap().clone();
+    // Read fresh each list, never stored: a few ms of git per repo.
+    for r in &mut tree.repos {
+        r.github = github_of(&r.path);
+    }
     let usage = d.usage.lock().unwrap().clone();
     let cache = d.pull_requests.lock().unwrap();
     let pull_requests = chats
@@ -2836,11 +2830,7 @@ fn tree_path(port: u16) -> PathBuf {
 
 fn load_tree(port: u16) -> anyhow::Result<Tree> {
     match std::fs::read_to_string(tree_path(port)) {
-        Ok(t) => {
-            let mut tree: Tree = serde_json::from_str(&t).context("bad projects.json")?;
-            fill_github(&mut tree);
-            Ok(tree)
-        }
+        Ok(t) => serde_json::from_str(&t).context("bad projects.json"),
         Err(_) => Ok(Tree::default()), // first start
     }
 }

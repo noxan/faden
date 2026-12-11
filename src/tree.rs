@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 pub struct Repo {
     pub id: String,
     pub path: PathBuf,
-    /// `https://github.com/owner/repo` when origin is on GitHub (see `github_of`).
+    /// `https://github.com/owner/repo` when origin is on GitHub; filled when listing, never stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub github: Option<String>,
 }
