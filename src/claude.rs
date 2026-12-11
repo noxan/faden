@@ -340,12 +340,22 @@ pub fn history_from(transcript: &str) -> Vec<Event> {
                 return vec![Event::TurnCompleted { usage: None }];
             }
             match (v["type"].as_str(), v["message"]["content"].as_str()) {
-                (Some("user"), Some(text)) => vec![Event::User {
-                    id: str_of(&v["uuid"]),
-                    text: text.into(),
-                    from: None,
-                    attention: false,
-                }],
+                (Some("user"), Some(text)) => {
+                    let user = Event::User {
+                        id: str_of(&v["uuid"]),
+                        text: text.into(),
+                        from: None,
+                        attention: false,
+                    };
+                    // A local slash command (/mcp, /clear) ends with its output, not `turn_duration`.
+                    if text.starts_with("<local-command-stdout>")
+                        || text.starts_with("<local-command-stderr>")
+                    {
+                        vec![user, Event::TurnCompleted { usage: None }]
+                    } else {
+                        vec![user]
+                    }
+                }
                 (Some("user" | "assistant"), _) => parse_line(line),
                 _ => vec![], // attachment, api-request, mode, …
             }
@@ -725,6 +735,8 @@ mod tests {
 {"type":"assistant","isSidechain":true,"message":{"content":[{"type":"text","text":"subagent"}]}}
 {"type":"assistant","message":{"content":[{"type":"text","text":"one file"}]}}
 {"type":"system","subtype":"turn_duration","durationMs":5}
+{"type":"user","uuid":"c1","message":{"role":"user","content":"<command-name>/mcp</command-name>"}}
+{"type":"user","uuid":"c2","message":{"role":"user","content":"<local-command-stdout>ok</local-command-stdout>"}}
 {"type":"assistant","message":{"con"#;
         assert_eq!(
             history_from(transcript),
@@ -747,6 +759,19 @@ mod tests {
                 },
                 Event::Text {
                     text: "one file".into()
+                },
+                Event::TurnCompleted { usage: None },
+                Event::User {
+                    id: "c1".into(),
+                    text: "<command-name>/mcp</command-name>".into(),
+                    from: None,
+                    attention: false,
+                },
+                Event::User {
+                    id: "c2".into(),
+                    text: "<local-command-stdout>ok</local-command-stdout>".into(),
+                    from: None,
+                    attention: false,
                 },
                 Event::TurnCompleted { usage: None },
             ]
