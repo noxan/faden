@@ -113,9 +113,9 @@ function Nav() {
                 }}
               >
                 {children.length > 0 && (
-                  // Sits in the └ slot (or the indent at top level); shown on hover, or always while folded.
+                  // Sits in the └ slot (or the indent at top level); shown on hover.
                   <button
-                    className={`fold${isFolded ? " folded" : ""}`}
+                    className="fold"
                     style={{ left: `${10 + depth * 18}px` }}
                     aria-expanded={!isFolded}
                     aria-label={`${isFolded ? "Expand" : "Collapse"} ${c.name || c.id}`}
@@ -296,7 +296,7 @@ function AgentEmoji({ id }: { id: string }) {
 // Points right when folded, turns down when open.
 function Chevron({ open }: { open: boolean }) {
   return (
-    <svg viewBox="0 0 16 16" width="10" height="10" style={{ verticalAlign: "middle", transform: open ? "rotate(90deg)" : "none", transition: "transform 0.15s ease" }} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg className="chevron" viewBox="0 0 16 16" width="10" height="10" style={{ verticalAlign: "middle", transform: open ? "rotate(90deg)" : "none", transition: "transform 0.15s ease" }} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M6 3.5 10.5 8 6 12.5" />
     </svg>
   );
