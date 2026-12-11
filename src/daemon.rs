@@ -79,6 +79,8 @@ struct Gate {
     taken: Option<String>,
     /// Being edited, by how many holders; the queue waits behind it.
     held: HashMap<String, usize>,
+    /// Pinged (waiters only) to stop the running turn.
+    interrupt: Arc<tokio::sync::Notify>,
 }
 
 /// A chat's queue as its runner sees it: `recv` waits for the next turn, `None` means stop.
@@ -107,6 +109,21 @@ impl Inbox {
             }
             // `notify_one` keeps a permit if nobody waits yet, so no wake-up is lost.
             self.wake.notified().await;
+        }
+    }
+
+    /// Resolves when a human stops the running turn.
+    pub async fn interrupted(&self) {
+        let n = self
+            .d
+            .chats
+            .lock()
+            .unwrap()
+            .get(&self.chat)
+            .map(|c| c.gate.interrupt.clone());
+        match n {
+            Some(n) => n.notified().await,
+            None => std::future::pending().await,
         }
     }
 }
@@ -568,6 +585,7 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
         ClientMsg::Hold { chat, id } => hold(d, &chat, &id).err().map(error),
         ClientMsg::Edit { chat, id, text } => edit(d, &chat, &id, text).err().map(error),
         ClientMsg::Unqueue { chat, id } => unqueue(d, &chat, &id).err().map(error),
+        ClientMsg::Interrupt { chat } => interrupt(d, &chat).err().map(error),
         ClientMsg::EditTodo { chat, op } => edit_todo(d, &chat, &op).err().map(error),
     }
 }
@@ -1487,6 +1505,17 @@ impl Drop for Pending<'_> {
         let (id, allow) = (self.id.clone(), self.allow);
         record(self.d, self.chat, Event::ApprovalResolved { id, allow });
     }
+}
+
+/// Stop the chat's running turn: deny its open approvals, then tell the runner.
+fn interrupt(d: &Daemon, chat: &str) -> Result<(), String> {
+    let mut chats = d.chats.lock().unwrap();
+    let c = chats.get_mut(chat).ok_or(format!("no chat {chat}"))?;
+    // Denied first, so a Codex approval resolves before the runner's interrupt branch fires.
+    c.approvals.drain().for_each(|(_, tx)| drop(tx.send(None)));
+    // Waiters only: a click while idle must not stop the next turn.
+    c.gate.interrupt.notify_waiters();
+    Ok(())
 }
 
 /// Answer one pending approval; each id can be answered once.

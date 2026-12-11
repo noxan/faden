@@ -777,6 +777,11 @@ function Compose() {
             }
           }}
         />
+        {info?.busy && (
+          <button type="button" id="stop" aria-label="stop" title="stop the running turn" disabled={!s.current!.m.up} onClick={() => send(s.current!.m, { type: "interrupt", chat: s.current!.id })}>
+            ■
+          </button>
+        )}
       </form>
     </>
   );

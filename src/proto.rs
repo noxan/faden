@@ -161,6 +161,10 @@ pub enum ClientMsg {
     },
     /// Stop every harness and exit at once; the next daemon resumes the chats.
     Shutdown,
+    /// Stop the chat's running turn; the harness and the queue carry on.
+    Interrupt {
+        chat: String,
+    },
     /// Stop an idle chat's harness and keep the chat, read-only, out of the way.
     #[serde(alias = "remove")] // what `faden rm` used to send
     Archive {

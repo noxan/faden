@@ -49,7 +49,8 @@ pub fn parse_notification(v: &Value) -> Vec<Event> {
         // Same contract as Claude: a turn always ends with TurnCompleted, a failed one after an Error.
         Some("turn/completed") => {
             let done = Event::TurnCompleted { usage: None };
-            match p["turn"]["error"]["message"].as_str() {
+            let error = p["turn"]["error"]["message"].as_str();
+            match error.or((p["turn"]["status"] == "interrupted").then_some("interrupted")) {
                 Some(message) => vec![
                     Event::Error {
                         message: message.into(),
@@ -437,18 +438,31 @@ pub async fn run<F: Future<Output = bool>>(
     while let Some(turn) = inbox.recv().await {
         emit(turn.started());
         let input = json!([{"type": "text", "text": turn.prompt()}]);
-        rpc.call(
-            "turn/start",
-            json!({"threadId": thread_id, "input": input}),
-            emit,
-            ask,
-        )
-        .await?;
+        let started = rpc
+            .call(
+                "turn/start",
+                json!({"threadId": thread_id, "input": input}),
+                emit,
+                ask,
+            )
+            .await?;
+        let turn_id = started["turn"]["id"].clone();
 
         // Usage arrives in its own notification just before turn/completed.
         let mut usage = None;
         'turn: loop {
-            let v = rpc.next(emit, ask).await?;
+            // Biased: an approval the interrupt just denied is answered before the turn is stopped.
+            let v = tokio::select! {
+                biased;
+                v = rpc.next(emit, ask) => v?,
+                _ = inbox.interrupted() => {
+                    rpc.next_id += 1;
+                    let params = json!({"threadId": thread_id, "turnId": turn_id});
+                    rpc.send(json!({"id": rpc.next_id, "method": "turn/interrupt", "params": params}))
+                        .await?;
+                    continue;
+                }
+            };
             if v["method"] == "thread/tokenUsage/updated" {
                 usage = Some(v["params"]["tokenUsage"]["last"].clone());
             }
@@ -529,6 +543,18 @@ mod tests {
                 five_hour: w(12.0, 100),
                 weekly: w(40.0, 200),
             })]
+        );
+    }
+
+    #[test]
+    fn interrupted_turn_says_so() {
+        let v = json!({"method":"turn/completed","params":{"turn":{"id":"t","status":"interrupted","error":null}}});
+        let stop = Event::Error {
+            message: "interrupted".into(),
+        };
+        assert_eq!(
+            parse_notification(&v),
+            vec![stop, Event::TurnCompleted { usage: None }]
         );
     }
 

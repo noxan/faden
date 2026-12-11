@@ -301,6 +301,8 @@ fn history_from(transcript: &str) -> Vec<Event> {
         .collect()
 }
 
+const INTERRUPTED: &str = "[Request interrupted by user]";
+
 /// Run a Claude session: one process, one turn per message from `inbox`, until `inbox` closes.
 #[allow(clippy::too_many_arguments)]
 pub async fn run(
@@ -398,12 +400,28 @@ pub async fn run(
         // Turn ends: at the first `result` that answers our message, not one of Claude's own.
         let mut taken = false;
         'turn: loop {
-            let Some(line) = lines.next_line().await? else {
+            let line = tokio::select! {
+                line = lines.next_line() => line?,
+                _ = inbox.interrupted() => {
+                    let stop = serde_json::json!({"type": "control_request", "request_id": "interrupt", "request": {"subtype": "interrupt"}});
+                    stdin.write_all(format!("{stop}\n").as_bytes()).await?;
+                    continue;
+                }
+            };
+            let Some(line) = line else {
                 let status = child.wait().await?;
                 bail!("claude exited ({status}) mid-turn");
             };
             let v: Value = serde_json::from_str(&line).unwrap_or_default();
             taken |= v["isReplay"] == true && v["message"]["content"] == prompt.as_str();
+            // An interrupted turn gets no `result`, only this note.
+            if v["type"] == "user" && v["message"]["content"][0]["text"] == INTERRUPTED {
+                emit(Event::Error {
+                    message: "interrupted".into(),
+                });
+                emit(Event::TurnCompleted { usage: None });
+                break 'turn;
+            }
             for ev in parse_line(&line) {
                 let done = matches!(ev, Event::TurnCompleted { .. });
                 if done && !answers(&v, taken) {
