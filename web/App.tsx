@@ -46,7 +46,7 @@ function Nav() {
                 onClick={() => open(m, c.id)}
                 onContextMenu={(e) => {
                   const w = m.tree.workspaces.find((x: any) => x.id === c.workspace);
-                  const items: [string, () => void][] = (w ? tryActions(m.tree, w) : []).map((t, i) => [i || !w.branch ? t.label : `${t.label} (⌘E)`, () => send(m, { type: "try", workspace: t.id })]);
+                  const items: [string, () => void][] = (w ? tryActions(m.tree, w) : []).map((t, i) => [i || !w.branch ? t.label : `${t.label} (⌘B)`, () => send(m, { type: "try", workspace: t.id })]);
                   if (w?.branch) items.push(["Delete worktree", () => {
                     const q = `Delete ${w.name}'s worktree and branch? Its chats are archived; unmerged commits are lost. Uncommitted changes block this.`;
                     if (confirm(q)) send(m, { type: "delete_workspace", workspace: w.id });
@@ -823,10 +823,10 @@ export function App() {
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-  // ⌘E tries the open chat's worktree on main, and undoes that when pressed again. Not ⌘R: that stays reload.
+  // ⌘B tries the open chat's worktree on main, and undoes that when pressed again. ⌘B, as no Ardia menu item uses B (⌘R is reload, ⌘E Use Selection for Find).
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (!e.metaKey || e.shiftKey || e.key !== "e") return;
+      if (!e.metaKey || e.shiftKey || e.key !== "b") return;
       const m = s.current?.m;
       const chat = m?.list.find((c: any) => c.id === s.current!.id);
       const w = m?.tree.workspaces.find((x: any) => x.id === chat?.workspace);
