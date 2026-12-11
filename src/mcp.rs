@@ -3,7 +3,8 @@
 //! token is that chat's own: it acts as that chat only, and never opens the human's WebSocket API.
 
 use crate::daemon::{
-    Daemon, chat_token_ok, notify_parent, request_approval, set_name, set_todos, spawn_subagent,
+    Daemon, StatusUpdate, chat_token_ok, notify_parent, request_approval, set_name, set_status,
+    set_todos, spawn_subagent,
 };
 use crate::proto::Harness;
 use axum::Json;
@@ -110,6 +111,20 @@ fn tools() -> Value {
             }
         },
         {
+            "name": "set_status",
+            "description": "Set the work status of your own Faden chat. Use in_progress when working, \
+                in_review when the work is ready for review, done when it is complete, canceled \
+                when the task was called off, or backlog when it is deferred. A human's status override takes precedence.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "status": {"type": "string", "enum": ["backlog", "in_progress", "in_review", "done", "canceled"]}
+                },
+                "required": ["status"],
+                "additionalProperties": false
+            }
+        },
+        {
             "name": "todos",
             "description": "Keep the human's todo list for this chat; call it whenever an item starts, \
                 changes or finishes. Each call replaces the whole list. The human edits it too: \
@@ -180,6 +195,16 @@ fn call(d: &Daemon, chat: &str, name: &Value, args: &Value) -> Value {
             notify_parent(d, chat, text, flag("wake"), flag("attention"))
         }
         "rename" => set_name(d, chat, args["name"].as_str().unwrap_or_default()),
+        "set_status" => serde_json::from_value(args["status"].clone())
+            .map_err(|e| format!("invalid status: {e}"))
+            .and_then(|status| set_status(d, chat, StatusUpdate::Agent(status)))
+            .map(|overridden| {
+                if overridden {
+                    "session status saved; a human override is active".into()
+                } else {
+                    "session status updated".into()
+                }
+            }),
         "todos" => set_todos(d, chat, args["items"].clone()),
         other => Err(format!("unknown tool {other}")),
     };
