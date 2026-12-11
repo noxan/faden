@@ -171,6 +171,11 @@ pub enum ClientMsg {
     Try {
         workspace: String,
     },
+    /// A worktree workspace: archive its idle chats, remove the worktree (refused if dirty)
+    /// and delete its branch, merged or not.
+    DeleteWorkspace {
+        workspace: String,
+    },
     /// Keep a queued message from starting while a human edits it; `Edit` lets it go.
     /// Holds end with the connection, so a closed tab never blocks a chat.
     Hold {

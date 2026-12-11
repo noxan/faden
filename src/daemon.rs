@@ -3,8 +3,8 @@
 
 use crate::event::{Event, Todo, TodoOp, Usage};
 use crate::proto::{ChatInfo, ClientMsg, Harness, ServerMsg, Turn, Upload, sub_agent_line};
-use crate::trial;
 use crate::tree::{Tree, Workspace, git, git_of};
+use crate::trial;
 use crate::{claude, codex};
 use anyhow::Context;
 use axum::Router;
@@ -536,6 +536,9 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
         ClientMsg::Try { workspace } => {
             Some(try_on_main(d, &workspace).map_or_else(error, |_| list(d)))
         }
+        ClientMsg::DeleteWorkspace { workspace } => {
+            Some(delete_workspace(d, &workspace).map_or_else(error, |_| list(d)))
+        }
         ClientMsg::Unarchive { chat } => unarchive(d, &chat).err().map(error),
         // `force` was handled in `connection`, before this.
         ClientMsg::TakeOver { chat, .. } => take_over(d, &chat).err().map(error),
@@ -1027,10 +1030,10 @@ pub fn spawn_subagent(
             harness.unwrap_or(p.harness),
         )
     };
-    let branch = format!("faden/{name}");
+    let branch = name;
     let home = std::env::home_dir().ok_or("no home dir")?;
     let path = home.join(".faden/workspaces").join(name);
-    worktree(&repo_dir(repo, cwd)?, &path, &branch)?;
+    worktree(&repo_dir(repo, cwd)?, &path, branch)?;
     let chat = create(
         d,
         harness,
@@ -1204,7 +1207,7 @@ fn new_workspace(
     create(
         d,
         harness,
-        String::new(),
+        name.into(),
         None,
         None,
         "auto".into(),
@@ -1220,7 +1223,10 @@ fn new_workspace(
 // the checkout.
 fn try_on_main(d: &Daemon, ws: &str) -> Result<(), String> {
     let mut tree = d.tree.lock().unwrap();
-    let w = tree.workspace(ws).ok_or(format!("no workspace {ws}"))?.clone();
+    let w = tree
+        .workspace(ws)
+        .ok_or(format!("no workspace {ws}"))?
+        .clone();
     let mi = tree
         .workspaces
         .iter()
@@ -1236,7 +1242,10 @@ fn try_on_main(d: &Daemon, ws: &str) -> Result<(), String> {
         return Err("a chat is working in main; wait until it is idle".into());
     }
     if w.branch.is_none() {
-        let t = main.trial.as_ref().ok_or("nothing is being tried on main")?;
+        let t = main
+            .trial
+            .as_ref()
+            .ok_or("nothing is being tried on main")?;
         let note = trial::undo(&main.path, t)?;
         tree.workspaces[mi].trial = None;
         save_tree(d.port, &tree);
@@ -1246,6 +1255,64 @@ fn try_on_main(d: &Daemon, ws: &str) -> Result<(), String> {
     }
     let t = trial::try_on(&main.path, &w.path, &w.id, &w.name, main.trial)?;
     tree.workspaces[mi].trial = Some(t);
+    save_tree(d.port, &tree);
+    drop(tree);
+    let _ = d.changed.send(());
+    Ok(())
+}
+
+/// `DeleteWorkspace`. Uncommitted work blocks it; unmerged commits don't (the UI asks first).
+fn delete_workspace(d: &Daemon, ws: &str) -> Result<(), String> {
+    let (w, main) = {
+        let tree = d.tree.lock().unwrap();
+        let w = tree
+            .workspace(ws)
+            .ok_or(format!("no workspace {ws}"))?
+            .clone();
+        let main = tree
+            .main_of(&w.project)
+            .ok_or("project has no main workspace")?;
+        if main.trial.as_ref().is_some_and(|t| t.workspace == w.id) {
+            return Err(format!("{} is tried on main; undo that first", w.name));
+        }
+        (w, main.path.clone())
+    };
+    let branch = w.branch.as_deref().ok_or("main can't be deleted")?;
+    let chats: Vec<String> = {
+        let chats = d.chats.lock().unwrap();
+        let mine: Vec<_> = chats
+            .values()
+            .filter(|c| c.info.workspace.as_deref() == Some(ws) && !c.info.archived)
+            .collect();
+        if mine
+            .iter()
+            .any(|c| c.info.busy || !c.queue.turns.is_empty())
+        {
+            return Err(format!(
+                "a chat is working in {}; wait until it is idle",
+                w.name
+            ));
+        }
+        mine.iter().map(|c| c.info.id.clone()).collect()
+    };
+    // Checked before archiving, so a refusal leaves the chats running.
+    if w.path.is_dir() && !git(&w.path, &["status", "--porcelain"])?.is_empty() {
+        return Err(format!("{} has uncommitted changes", w.name));
+    }
+    for c in chats {
+        archive(d, &c)?;
+    }
+    if w.path.is_dir() {
+        let p = w.path.to_str().ok_or("non-utf8 path")?;
+        // No --force: git still refuses if files changed since the check above.
+        git(&main, &["worktree", "remove", p])?;
+    }
+    let r = format!("refs/heads/{branch}");
+    if git(&main, &["rev-parse", "--verify", "-q", &r]).is_ok() {
+        git(&main, &["branch", "-D", branch])?;
+    }
+    let mut tree = d.tree.lock().unwrap();
+    tree.workspaces.retain(|x| x.id != ws);
     save_tree(d.port, &tree);
     drop(tree);
     let _ = d.changed.send(());
@@ -2231,6 +2298,63 @@ mod tests {
                 .contains("close it there first")
         );
         assert!(take_over(&d, "nope").is_err());
+    }
+
+    #[test]
+    fn delete_workspace_refuses_dirty_then_removes_worktree_and_branch() {
+        let base = std::env::temp_dir().join(format!("faden-del-{}", random_hex(4)));
+        let (m, wt) = (base.join("m"), base.join("wt"));
+        std::fs::create_dir_all(&m).unwrap();
+        let g = |dir: &Path, a: &[&str]| {
+            let c = [
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ];
+            git(dir, &[&c[..], a].concat()).unwrap()
+        };
+        g(&m, &["init", "-q"]);
+        g(&m, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        g(
+            &m,
+            &["worktree", "add", "-q", "-b", "feat", wt.to_str().unwrap()],
+        );
+        g(&wt, &["commit", "-q", "--allow-empty", "-m", "unmerged"]);
+        let ws = |id: &str, branch: Option<&str>, path: &Path| Workspace {
+            id: id.into(),
+            project: "p".into(),
+            name: id.into(),
+            branch: branch.map(Into::into),
+            path: path.into(),
+            parent_chat: None,
+            trial: None,
+        };
+        let d = Daemon {
+            chats: Default::default(),
+            tree: Default::default(),
+            token: Default::default(),
+            settings: Default::default(),
+            port: 0,
+            changed: broadcast::channel(1).0,
+            usage: Default::default(),
+        };
+        d.tree.lock().unwrap().workspaces = vec![ws("main", None, &m), ws("w", Some("feat"), &wt)];
+        assert!(delete_workspace(&d, "main").is_err());
+        std::fs::write(wt.join("x"), "").unwrap();
+        assert!(
+            delete_workspace(&d, "w")
+                .unwrap_err()
+                .contains("uncommitted")
+        );
+        std::fs::remove_file(wt.join("x")).unwrap();
+        delete_workspace(&d, "w").unwrap();
+        assert!(!wt.exists());
+        assert!(g(&m, &["branch", "--list", "feat"]).is_empty());
+        assert_eq!(d.tree.lock().unwrap().workspaces.len(), 1);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[tokio::test]

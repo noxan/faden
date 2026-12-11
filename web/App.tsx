@@ -13,6 +13,16 @@ import { type Ev, type Usage, PAGE, editOutbox, getVersion, isOpen, machines, op
 // bottom: read them there, or restore one and go back.
 function Nav() {
   const [archive, setArchive] = useState(false);
+  // Right-click menu: where, and its items.
+  const [menu, setMenu] = useState<{ x: number; y: number; items: [string, () => void][] } | null>(null);
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null);
+    const esc = (e: KeyboardEvent) => e.key === "Escape" && close();
+    addEventListener("click", close);
+    addEventListener("keydown", esc);
+    return () => (removeEventListener("click", close), removeEventListener("keydown", esc));
+  }, [menu]);
   const archived = machines.reduce((n, m) => n + m.list.filter(away).length, 0);
   const harness = () => localStorage.getItem("faden.harness") ?? "claude";
   return (
@@ -60,8 +70,12 @@ function Nav() {
             </Fragment>
           );
           // A group header with an optional ＋ (hidden in the archived view).
-          const head = (cls: string, label: string, title: string, add?: [string, () => void], act?: [string, () => void]) => (
-            <div className={cls} title={title}>
+          const head = (cls: string, label: string, title: string, add?: [string, () => void], act?: [string, () => void], items?: [string, () => void][]) => (
+            <div
+              className={cls}
+              title={title}
+              onContextMenu={items && !archive && m.up ? (e) => (e.preventDefault(), setMenu({ x: e.clientX, y: e.clientY, items })) : undefined}
+            >
               <span className="label">{label}</span>
               {act && !archive && (
                 <button className="rm" disabled={!m.up} onClick={act[1]}>
@@ -94,6 +108,12 @@ function Nav() {
                           w.branch ? `${w.branch}\n${w.path}` : w.path,
                           [`New chat in ${w.name}`, () => send(m, { type: "create", harness: harness(), session: null, model: null, permission_mode: "auto", workspace: w.id })],
                           t ? [t.label, () => send(m, { type: "try", workspace: t.id })] : undefined,
+                          w.branch
+                            ? [[`Delete branch ${w.branch}`, () => {
+                                const q = `Delete branch ${w.branch} and its worktree? Its chats are archived; unmerged commits are lost. Uncommitted changes block this.`;
+                                if (confirm(q)) send(m, { type: "delete_workspace", workspace: w.id });
+                              }]]
+                            : undefined,
                         )}
                         {roots.map((c) => row(c, 0))}
                       </Fragment>
@@ -107,6 +127,15 @@ function Nav() {
           );
         })}
       </div>
+      {menu && (
+        <div className="menu" role="menu" style={{ left: menu.x, top: menu.y }}>
+          {menu.items.map(([label, run]) => (
+            <button key={label} role="menuitem" autoFocus onClick={() => (setMenu(null), run())}>
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
       {!archive && archived > 0 && (
         <button className="view" onClick={() => setArchive(true)}>
           {`Archived (${archived})`}
