@@ -41,7 +41,7 @@ test("every chat shows once, sub-agents under their parent", () => {
   expect(archived.projects.map((x) => [x.p.id, x.workspaces.map((w) => w.w.id)])).toEqual([["p", ["spawned"]]]);
 });
 
-test("try on main: worktrees try; the tried one and main refresh or undo", () => {
+test("try on main: worktrees try; the tried one and main undo", () => {
   const t = (trial?: object) => ({
     projects: [{ id: "p", name: "faden" }],
     workspaces: [
@@ -56,7 +56,7 @@ test("try on main: worktrees try; the tried one and main refresh or undo", () =>
   expect(onMain(t(), "a")).toBe(false);
   const tried = t({ workspace: "a", back: "main", stash: null });
   const undo = { label: "Undo try of a", id: "m" };
-  expect(tryActions(tried, a)).toEqual([{ label: "Refresh try on main", id: "a" }, undo]);
+  expect(tryActions(tried, a)).toEqual([undo]);
   expect(tryActions(tried, b)).toEqual([{ label: "Try on main", id: "b" }]);
   expect(tryActions(tried, m)).toEqual([undo]);
   expect([onMain(tried, "a"), onMain(tried, "b")]).toEqual([true, false]);

@@ -16,7 +16,7 @@ Try on main: `faden try <chat>` makes the repo's main checkout show that chat's 
 HEAD, uncommitted and untracked changes) so you can build it there; run it again to refresh, and
 `faden try <chat> --undo` puts main back (branch, edits and all). Main's own edits are stashed meanwhile;
 edits made on main while trying block the undo until committed or discarded. The web sidebar has the same
-as "Try on main" / "Refresh" / "Undo".
+as "Try on main" / "Undo" (⌘R on the open chat toggles); a try refreshes by itself when a turn in its worktree ends.
 
 Web: `bun install` once, then `bun dev`, then open `http://localhost:3000/#token=$(cat ~/.faden/token)`.
 

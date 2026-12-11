@@ -46,7 +46,7 @@ function Nav() {
                 onClick={() => open(m, c.id)}
                 onContextMenu={(e) => {
                   const w = m.tree.workspaces.find((x: any) => x.id === c.workspace);
-                  const items: [string, () => void][] = (w ? tryActions(m.tree, w) : []).map((t) => [t.label, () => send(m, { type: "try", workspace: t.id })]);
+                  const items: [string, () => void][] = (w ? tryActions(m.tree, w) : []).map((t, i) => [i || !w.branch ? t.label : `${t.label} (⌘R)`, () => send(m, { type: "try", workspace: t.id })]);
                   if (w?.branch) items.push(["Delete worktree", () => {
                     const q = `Delete ${w.name}'s worktree and branch? Its chats are archived; unmerged commits are lost. Uncommitted changes block this.`;
                     if (confirm(q)) send(m, { type: "delete_workspace", workspace: w.id });
@@ -822,6 +822,19 @@ export function App() {
     const ro = new ResizeObserver(() => localStorage.setItem("faden.nav", el.style.width));
     ro.observe(el);
     return () => ro.disconnect();
+  }, []);
+  // ⌘R tries the open chat's worktree on main, and undoes that when pressed again; elsewhere, and with Shift, the browser reloads as usual.
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (!e.metaKey || e.shiftKey || e.key !== "r") return;
+      const m = s.current?.m;
+      const chat = m?.list.find((c: any) => c.id === s.current!.id);
+      const w = m?.tree.workspaces.find((x: any) => x.id === chat?.workspace);
+      const t = m?.up && w?.branch && tryActions(m.tree, w)[0];
+      if (t) e.preventDefault(), send(m, { type: "try", workspace: t.id });
+    };
+    addEventListener("keydown", key);
+    return () => removeEventListener("keydown", key);
   }, []);
   return (
     <>

@@ -8,8 +8,9 @@ export type Tree = { projects: any[]; workspaces: any[] };
 // A mirror Conductor no longer lists (closed, archived or done there) leaves the sidebar too.
 export const away = (c: any) => c.archived || (c.conductor && !c.running);
 
-// A workspace's "try on main" menu: a worktree tries; the tried one refreshes or undoes, and so
-// does main while it shows one. Each id is what `try` is sent with (main's id undoes).
+// A workspace's "try on main" menu: a worktree tries; the tried one undoes, and so does main
+// while it shows one (the daemon refreshes a try by itself when a turn ends).
+// Each id is what `try` is sent with (main's id undoes).
 export function tryActions(tree: Tree, w: any): { label: string; id: string }[] {
   const main = tree.workspaces.find((x) => x.project === w.project && !x.branch && x.name === "main");
   if (!main) return [];
@@ -17,7 +18,7 @@ export function tryActions(tree: Tree, w: any): { label: string; id: string }[] 
   const undo = { label: `Undo try of ${tried}`, id: main.id };
   if (w.id === main.id) return main.trial ? [undo] : [];
   if (!w.branch) return [];
-  return main.trial?.workspace === w.id ? [{ label: "Refresh try on main", id: w.id }, undo] : [{ label: "Try on main", id: w.id }];
+  return [main.trial?.workspace === w.id ? undo : { label: "Try on main", id: w.id }];
 }
 
 // Whether workspace `id` is what its project's main checkout shows.
