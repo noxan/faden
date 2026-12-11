@@ -78,7 +78,6 @@ function Nav() {
           return (
             <Fragment key={m.name}>
               <div className="machine">{m.up ? m.name : `${m.name} (offline)`}</div>
-              {m.usage.map((u) => <UsageLine key={u.harness} u={u} />)}
               {projects.map(({ p, workspaces }) => (
                 <Fragment key={p.id}>
                   {head("project", p.name, p.id, [`New workspace in ${p.name}`, () => {
@@ -205,7 +204,7 @@ function Ask({ e, allowed, offline, answer }: {
 }
 
 // Rate-limit usage of one harness's account: warn color from 80%.
-function UsageLine({ u }: { u: Usage }) {
+function UsageLine({ u, machine }: { u: Usage; machine: string }) {
   const cell = (label: string, w: Usage["five_hour"]) =>
     w && (
       <span className={w.pct >= 80 ? "hot" : ""}>
@@ -216,7 +215,7 @@ function UsageLine({ u }: { u: Usage }) {
     w?.resets_at ? `${label} resets ${new Date(w.resets_at * 1000).toLocaleString()}` : "";
   return (
     <div className="usage" title={[reset("5h", u.five_hour), reset("week", u.weekly)].filter(Boolean).join("\n")}>
-      {u.harness} {cell("5h", u.five_hour)}
+      {machine && `${machine}: `}{u.harness} {cell("5h", u.five_hour)}
       {u.five_hour && u.weekly && " · "}
       {cell("wk", u.weekly)}
     </div>
@@ -608,6 +607,10 @@ function Settings() {
         <input placeholder="~/workspace/repo" required value={path} onChange={(e) => setPath(e.target.value)} />
         <button disabled={!machines[machine].up}>Add repo</button>
       </form>
+      {machines.some((m) => m.usage.length > 0) && <h3>Usage</h3>}
+      {machines.map((m) =>
+        m.usage.map((u) => <UsageLine key={m.name + u.harness} u={u} machine={machines.length > 1 ? m.name : ""} />),
+      )}
     </div>
   );
 }
