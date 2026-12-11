@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { sidebar, tryAction } from "./sidebar";
+import { onMain, sidebar, tryActions } from "./sidebar";
 
 const tree = {
   projects: [{ id: "p", name: "faden" }, { id: "e", name: "empty" }],
@@ -41,7 +41,7 @@ test("every chat shows once, sub-agents under their parent", () => {
   expect(archived.projects.map((x) => [x.p.id, x.workspaces.map((w) => w.w.id)])).toEqual([["p", ["spawned"]]]);
 });
 
-test("try on main: worktrees try or refresh, the tried main undoes", () => {
+test("try on main: worktrees try; the tried one and main refresh or undo", () => {
   const t = (trial?: object) => ({
     projects: [{ id: "p", name: "faden" }],
     workspaces: [
@@ -51,10 +51,13 @@ test("try on main: worktrees try or refresh, the tried main undoes", () => {
     ],
   });
   const [m, a, b] = t().workspaces;
-  expect(tryAction(t(), m)).toBeNull();
-  expect(tryAction(t(), a)).toEqual({ label: "Try on main", id: "a" });
+  expect(tryActions(t(), m)).toEqual([]);
+  expect(tryActions(t(), a)).toEqual([{ label: "Try on main", id: "a" }]);
+  expect(onMain(t(), "a")).toBe(false);
   const tried = t({ workspace: "a", back: "main", stash: null });
-  expect(tryAction(tried, a)).toEqual({ label: "Refresh", id: "a" });
-  expect(tryAction(tried, b)).toEqual({ label: "Try on main", id: "b" });
-  expect(tryAction(tried, m)).toEqual({ label: "Undo", id: "m", tried: "a" });
+  const undo = { label: "Undo try of a", id: "m" };
+  expect(tryActions(tried, a)).toEqual([{ label: "Refresh try on main", id: "a" }, undo]);
+  expect(tryActions(tried, b)).toEqual([{ label: "Try on main", id: "b" }]);
+  expect(tryActions(tried, m)).toEqual([undo]);
+  expect([onMain(tried, "a"), onMain(tried, "b")]).toEqual([true, false]);
 });

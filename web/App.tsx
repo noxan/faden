@@ -3,7 +3,7 @@ import { marked } from "marked";
 import DOMPurify from "dompurify";
 import { board, nextStatus, stateOf, type Todo, todoRows } from "./board";
 import { group } from "./group";
-import { away, sidebar, tryAction } from "./sidebar";
+import { away, onMain, sidebar, tryActions } from "./sidebar";
 import { type Ev, type Usage, PAGE, editOutbox, getVersion, isOpen, machines, open, outbox, post, restore, s, send, showSettings, subscribe } from "./store";
 
 // Only components here, so Fast Refresh swaps edits in place and keeps their state.
@@ -45,9 +45,7 @@ function Nav() {
                 onClick={() => open(m, c.id)}
                 onContextMenu={(e) => {
                   const w = m.tree.workspaces.find((x: any) => x.id === c.workspace);
-                  const t = w && tryAction(m.tree, w);
-                  const items: [string, () => void][] = [];
-                  if (t) items.push([t.tried ? `Undo try of ${t.tried}` : t.label, () => send(m, { type: "try", workspace: t.id })]);
+                  const items: [string, () => void][] = (w ? tryActions(m.tree, w) : []).map((t) => [t.label, () => send(m, { type: "try", workspace: t.id })]);
                   if (w?.branch) items.push(["Delete worktree", () => {
                     const q = `Delete ${w.name}'s worktree and branch? Its chats are archived; unmerged commits are lost. Uncommitted changes block this.`;
                     if (confirm(q)) send(m, { type: "delete_workspace", workspace: w.id });
@@ -60,6 +58,7 @@ function Nav() {
                 <span className="label" title={`${c.name}\n${c.cwd}`}>
                   {`${c.name || c.cwd.split("/").pop()} · ${c.harness} · ${c.id}${c.archived ? " (archived)" : c.running ? "" : " (stopped)"}${c.watch ? " (read-only)" : ""}`}
                 </span>
+                {c.workspace && onMain(m.tree, c.workspace) && <span className="tried" title="Tried on main: the main checkout shows this chat's worktree">on main</span>}
                 {!c.busy && (
                   <button
                     className="rm"

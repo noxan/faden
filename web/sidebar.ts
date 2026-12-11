@@ -8,17 +8,20 @@ export type Tree = { projects: any[]; workspaces: any[] };
 // A mirror Conductor no longer lists (closed, archived or done there) leaves the sidebar too.
 export const away = (c: any) => c.archived || (c.conductor && !c.running);
 
-// A workspace's "try on main" action: a worktree tries (or, if tried already, refreshes); a main
-// being tried undoes. Its id is what `try` is sent with; `tried` names what main shows.
-export function tryAction(tree: Tree, w: any): { label: string; id: string; tried?: string } | null {
+// A workspace's "try on main" menu: a worktree tries; the tried one refreshes or undoes, and so
+// does main while it shows one. Each id is what `try` is sent with (main's id undoes).
+export function tryActions(tree: Tree, w: any): { label: string; id: string }[] {
   const main = tree.workspaces.find((x) => x.project === w.project && !x.branch && x.name === "main");
-  if (!main) return null;
-  if (w.id === main.id) {
-    const t = main.trial && tree.workspaces.find((x) => x.id === main.trial.workspace);
-    return main.trial ? { label: "Undo", id: w.id, tried: t?.name ?? main.trial.workspace } : null;
-  }
-  return w.branch ? { label: main.trial?.workspace === w.id ? "Refresh" : "Try on main", id: w.id } : null;
+  if (!main) return [];
+  const tried = main.trial && (tree.workspaces.find((x) => x.id === main.trial.workspace)?.name ?? main.trial.workspace);
+  const undo = { label: `Undo try of ${tried}`, id: main.id };
+  if (w.id === main.id) return main.trial ? [undo] : [];
+  if (!w.branch) return [];
+  return main.trial?.workspace === w.id ? [{ label: "Refresh try on main", id: w.id }, undo] : [{ label: "Try on main", id: w.id }];
 }
+
+// Whether workspace `id` is what its project's main checkout shows.
+export const onMain = (tree: Tree, id: string) => tree.workspaces.some((m) => m.trial?.workspace === id);
 
 export function sidebar(list: any[], tree: Tree, archive: boolean) {
   const view = list.filter((c) => !!away(c) === archive);
