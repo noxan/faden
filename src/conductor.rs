@@ -112,11 +112,30 @@ fn parse(json: &str) -> Vec<Terminal> {
         .collect()
 }
 
-/// Bring Conductor to the front.
-// shortcut: doesn't open the session itself; use a Conductor deep link if one appears.
-pub fn reveal() -> anyhow::Result<()> {
+/// Open the chat of Claude session `session` in Conductor, through its deep link.
+pub fn reveal(session: &str) -> anyhow::Result<()> {
+    // Also keeps the id safe to put in the query below.
+    check_session_id(session)?;
+    let db = std::env::home_dir()
+        .map(|h| h.join("Library/Application Support/com.conductor.app/conductor.db"))
+        .ok_or_else(|| anyhow::anyhow!("no home directory"))?;
+    let out = std::process::Command::new("sqlite3")
+        .arg("-readonly")
+        .arg("-separator")
+        .arg("&session=")
+        .arg(&db)
+        .arg(format!(
+            "select workspace_id, id from sessions where claude_session_id = '{session}' limit 1"
+        ))
+        .output()?;
+    let ids = String::from_utf8_lossy(&out.stdout);
+    let ids = ids.trim();
+    anyhow::ensure!(
+        out.status.success() && !ids.is_empty(),
+        "chat not found in Conductor"
+    );
     let ok = std::process::Command::new("open")
-        .args(["-a", "Conductor"])
+        .arg(format!("conductor://workspace?id={ids}"))
         .status()?
         .success();
     anyhow::ensure!(ok, "cannot open Conductor");

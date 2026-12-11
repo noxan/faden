@@ -571,7 +571,7 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
                     let out = out.clone();
                     tokio::task::spawn_blocking(move || {
                         let res = match i.conductor {
-                            true => crate::conductor::reveal(),
+                            true => crate::conductor::reveal(&session),
                             false => claude::reveal(i.harness, &session, &i.cwd),
                         };
                         if let Err(e) = res {
