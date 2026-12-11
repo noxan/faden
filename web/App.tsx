@@ -4,7 +4,7 @@ import DOMPurify from "dompurify";
 import { board, nextStatus, stateOf, type Todo, todoRows } from "./board";
 import { group } from "./group";
 import { away, sidebar, tryAction } from "./sidebar";
-import { type Ev, PAGE, editOutbox, getVersion, isOpen, machines, open, outbox, post, restore, s, send, subscribe } from "./store";
+import { type Ev, PAGE, editOutbox, getVersion, isOpen, machines, open, outbox, post, restore, s, send, showSettings, subscribe } from "./store";
 
 // Only components here, so Fast Refresh swaps edits in place and keeps their state.
 
@@ -562,8 +562,8 @@ function Settings() {
   const [path, setPath] = useState("~/workspace/");
   const submit = (ev: FormEvent) => (ev.preventDefault(), send(machines[machine], { type: "add_repo", path: path.trim() }));
   return (
-    <details id="settings">
-      <summary className="view">Settings</summary>
+    <div id="settings">
+      <h2>Settings</h2>
       <label>
         Font{" "}
         <select
@@ -586,7 +586,7 @@ function Settings() {
         <input placeholder="~/workspace/repo" required value={path} onChange={(e) => setPath(e.target.value)} />
         <button disabled={!machines[machine].up}>Add repo</button>
       </form>
-    </details>
+    </div>
   );
 }
 
@@ -750,12 +750,18 @@ export function App() {
       <nav ref={nav}>
         <NewChat />
         <Nav />
-        <Settings />
+        <button className={`view${s.settings ? " on" : ""}`} onClick={showSettings}>Settings</button>
       </nav>
       <main>
-        <Board />
-        <Log />
-        <Compose />
+        {s.settings ? (
+          <Settings />
+        ) : (
+          <>
+            <Board />
+            <Log />
+            <Compose />
+          </>
+        )}
       </main>
     </>
   );

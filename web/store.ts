@@ -26,7 +26,12 @@ export const s = {
   current: null as { m: Machine; id: string } | null,
   notes: [] as { cls: string; text: string }[], // error lines, dropped when another chat opens
   keepFromBottom: null as number | null, // set when older events are prepended
+  settings: false, // the settings page shows in place of the chat; opening a chat leaves it
 };
+export function showSettings() {
+  s.settings = true;
+  bump();
+}
 export const isOpen = (m: Machine, id: string) => s.current?.m === m && s.current.id === id;
 
 // Tiny external store for useSyncExternalStore: every change bumps the version.
@@ -96,6 +101,7 @@ export function restore(m: Machine, id: string, type: "unarchive" | "take_over" 
 export function open(m: Machine, id: string) {
   s.current = { m, id };
   s.notes = [];
+  s.settings = false;
   // The open chat goes in the URL so a reload comes back to it.
   params.set("chat", `${m.name}/${id}`);
   history.replaceState(null, "", `#${params}`);
