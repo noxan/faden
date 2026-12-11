@@ -8,6 +8,7 @@
 use crate::claude::{Terminal, check_session_id, tool_output};
 use crate::daemon::Inbox;
 use crate::event::{Event, SlashCommand, Usage, Window};
+use crate::handoff::Message;
 use crate::proto::Harness;
 use anyhow::{Context, anyhow, bail};
 use serde_json::{Value, json};
@@ -513,8 +514,10 @@ const SANDBOX: &str = "danger-full-access";
 const APPROVAL: &str = "never";
 
 /// Run a Codex session: one app-server, one thread, one turn per message from `inbox`.
+#[allow(clippy::too_many_arguments)]
 pub async fn run<F: Future<Output = bool>>(
     session: Option<String>,
+    history: Vec<Message>,
     model: Option<String>,
     cwd: PathBuf,
     mcp_url: String,
@@ -568,6 +571,28 @@ pub async fn run<F: Future<Output = bool>>(
         }
     };
     let thread_id = str_of(&thread["thread"]["id"]);
+    anyhow::ensure!(!thread_id.is_empty(), "Codex returned no thread id");
+    if !history.is_empty() {
+        let items: Vec<_> = history
+            .into_iter()
+            .map(|message| match message {
+                Message::User(text) => {
+                    json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]})
+                }
+                Message::Assistant(text) => {
+                    json!({"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": text}]})
+                }
+            })
+            .collect();
+        rpc.call(
+            "thread/inject_items",
+            json!({"threadId": thread_id, "items": items}),
+            emit,
+            ask,
+        )
+        .await
+        .context("could not load Faden history into the Codex thread")?;
+    }
     emit(Event::SessionStarted {
         session_id: thread_id.clone(),
     });

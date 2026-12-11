@@ -2,7 +2,9 @@
 //! WebSocket on 127.0.0.1; a browser closing or a CLI exiting never touches a running agent.
 
 use crate::event::{Event, Todo, TodoOp, Usage};
-use crate::proto::{ChatInfo, ClientMsg, Harness, ServerMsg, Turn, Upload, sub_agent_line};
+use crate::proto::{
+    ChatInfo, ClientMsg, HARNESS_SWITCHES, Harness, ServerMsg, Turn, Upload, sub_agent_line,
+};
 use crate::tree::{Tree, Workspace, git, git_of};
 use crate::trial;
 use crate::{claude, codex};
@@ -566,6 +568,9 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
         ClientMsg::Unarchive { chat } => unarchive(d, &chat).err().map(error),
         // `force` was handled in `connection`, before this.
         ClientMsg::TakeOver { chat, .. } => take_over(d, &chat).err().map(error),
+        ClientMsg::SwitchHarness { chat, harness } => {
+            switch_harness(d, &chat, harness).err().map(error)
+        }
         ClientMsg::Reveal { chat } => {
             let info = d.chats.lock().unwrap().get(&chat).map(|c| c.info.clone());
             match info {
@@ -692,6 +697,7 @@ fn create(
         id: random_hex(4),
         name,
         harness,
+        handoff: None,
         session,
         model,
         permission_mode,
@@ -713,18 +719,8 @@ fn create(
 
 /// Start a chat's harness. `check` marks a new chat: the sub-agent limits apply and it joins
 /// the saved list (a restored chat is already on it).
-fn start(d: &Daemon, info: ChatInfo, check: bool) -> Result<ChatInfo, String> {
-    let ChatInfo {
-        id,
-        harness,
-        session,
-        model,
-        permission_mode,
-        cwd,
-        parent,
-        watch,
-        ..
-    } = info.clone();
+fn start(d: &Daemon, mut info: ChatInfo, check: bool) -> Result<ChatInfo, String> {
+    let id = info.id.clone();
     let events = events_path(d.port, &id);
     // A mirror rebuilds its log from the transcript on every start: that is its source of truth.
     if info.watch {
@@ -736,8 +732,8 @@ fn start(d: &Daemon, info: ChatInfo, check: bool) -> Result<ChatInfo, String> {
     };
     let mut log = saved.unwrap_or_else(|| {
         // No log yet: a resumed chat starts with the session's past turns.
-        let mut log = match &session {
-            Some(s) => match harness {
+        let mut log = match &info.session {
+            Some(s) => match info.harness {
                 Harness::Claude => claude::history(s),
                 Harness::Codex => codex::history(s),
             }
@@ -769,6 +765,14 @@ fn start(d: &Daemon, info: ChatInfo, check: bool) -> Result<ChatInfo, String> {
         lost.iter().for_each(|e| append(&events, e));
         log.extend(lost);
     }
+    // The daemon may have restarted while the source runner was shutting down.
+    if let Some(target) = info.handoff.filter(|target| *target != info.harness) {
+        let event = apply_handoff(&mut info, target);
+        if log.last() != Some(&event) {
+            append(&events, &event);
+            log.push(event);
+        }
+    }
     let mut queue = load_queue(&queue_path(d.port, &id));
     if busy(&log) {
         let error = Event::Error {
@@ -776,7 +780,7 @@ fn start(d: &Daemon, info: ChatInfo, check: bool) -> Result<ChatInfo, String> {
         };
         append(&events, &error);
         // Without a session the harness remembers nothing: send the message itself again.
-        let resend = match &session {
+        let resend = match &info.session {
             Some(_) => Some(Turn {
                 text: RESUME.to_string(),
                 ..Default::default()
@@ -819,30 +823,47 @@ fn start(d: &Daemon, info: ChatInfo, check: bool) -> Result<ChatInfo, String> {
         approvals: HashMap::new(),
         token: random_hex(16), // new per start: the old harness died with the old daemon
     };
-    let token = chat.token.clone();
     {
         // Check and insert under one lock, so two spawns at once can't both pass the limit.
         let mut chats = d.chats.lock().unwrap();
-        if let (Some(p), true) = (&parent, check) {
+        if let (Some(p), true) = (&info.parent, check) {
             let infos: HashMap<&str, &ChatInfo> =
                 chats.iter().map(|(k, c)| (k.as_str(), &c.info)).collect();
-            check_spawn(&infos, p, harness, &d.settings)?;
+            check_spawn(&infos, p, info.harness, &d.settings)?;
         }
         chats.insert(id.clone(), chat);
         if check {
             save(d.port, &chats);
         }
+        if !info.archived {
+            launch(d, &chats[&id]);
+        }
         let _ = d.changed.send(());
     }
-    if info.archived {
-        return Ok(info); // listed and readable, but no harness
-    }
+    Ok(info)
+}
+
+fn launch(d: &Daemon, chat: &Chat) {
+    let ChatInfo {
+        id,
+        harness,
+        session,
+        handoff,
+        model,
+        permission_mode,
+        cwd,
+        watch,
+        ..
+    } = chat.info.clone();
+    let history = (session.is_none() && handoff == Some(harness))
+        .then(|| crate::handoff::transcript(&chat.log));
     let inbox_rx = Inbox {
         d: d.clone(),
         chat: id.clone(),
-        wake,
+        wake: chat.wake.clone(),
     };
 
+    let token = chat.token.clone();
     let mcp = format!("http://127.0.0.1:{}/mcp/{id}?token={token}", d.port);
     let mcp_file = state_dir(d.port).join(format!("mcp/{id}.json"));
     let d = d.clone();
@@ -885,6 +906,7 @@ fn start(d: &Daemon, info: ChatInfo, check: bool) -> Result<ChatInfo, String> {
             Harness::Claude => {
                 claude::run(
                     session,
+                    history,
                     model,
                     permission_mode,
                     cwd,
@@ -895,25 +917,102 @@ fn start(d: &Daemon, info: ChatInfo, check: bool) -> Result<ChatInfo, String> {
                 )
                 .await
             }
-            Harness::Codex => codex::run(session, model, cwd, mcp, inbox_rx, emit, ask).await,
+            Harness::Codex => {
+                codex::run(
+                    session,
+                    history.unwrap_or_default(),
+                    model,
+                    cwd,
+                    mcp,
+                    inbox_rx,
+                    emit,
+                    ask,
+                )
+                .await
+            }
         };
-        // ponytail: a dead harness stays dead; restart with resume comes with persistence.
-        let error = res.err().map(|e| format!("{e:#}"));
-        // Archiving stops the harness on purpose; only an unexpected exit is news to the parent.
-        let archived = d
-            .chats
-            .lock()
-            .unwrap()
-            .get(&id)
-            .is_some_and(|c| c.info.archived);
-        // A mirror's parent is a mirror too: it takes no notes.
-        if parent.is_some() && !archived && !watch {
-            let why = error.as_deref().unwrap_or("exited");
-            let _ = notify_parent(&d, &id, &format!("sub-agent stopped: {why}"), false, false);
-        }
-        record(&d, &id, Event::Stopped { error });
+        runner_stopped(&d, &id, &token, res.err().map(|e| format!("{e:#}")));
     });
-    Ok(info)
+}
+
+fn apply_handoff(info: &mut ChatInfo, target: Harness) -> Event {
+    let from = std::mem::replace(&mut info.harness, target);
+    info.session = None;
+    info.model = None; // model names belong to the previous harness
+    info.commands.clear();
+    info.busy = false;
+    info.running = true;
+    Event::HarnessChanged { from, to: target }
+}
+
+fn launch_handoff(d: &Daemon, c: &mut Chat, target: Harness) {
+    if c.info.harness != target {
+        let event = apply_handoff(&mut c.info, target);
+        push(d.port, c, event);
+    }
+    c.info.running = true;
+    c.gate.closed = false;
+    c.token = random_hex(16);
+    launch(d, c);
+}
+
+fn switch_harness(d: &Daemon, id: &str, target: Harness) -> Result<(), String> {
+    let mut chats = d.chats.lock().unwrap();
+    let c = chats.get_mut(id).ok_or(format!("no chat {id}"))?;
+    if c.info.watch || c.info.archived {
+        return Err("only active chats managed by Faden can switch harnesses".into());
+    }
+    if c.info.handoff.is_some() {
+        if c.info.running || c.info.handoff != Some(target) {
+            return Err("a harness switch is already pending".into());
+        }
+    } else if !HARNESS_SWITCHES
+        .iter()
+        .any(|route| route.from == c.info.harness && route.to == target)
+    {
+        return Err("this harness switch is unsupported".into());
+    }
+    if c.info.busy || c.info.waiting || c.gate.taken.is_some() {
+        return Err("wait for the current turn to finish before switching harnesses".into());
+    }
+    c.info.handoff = Some(target);
+    if c.info.running {
+        c.gate.closed = true;
+        c.wake.notify_one();
+    } else {
+        launch_handoff(d, c, target);
+    }
+    save(d.port, &chats);
+    let _ = d.changed.send(());
+    Ok(())
+}
+
+fn runner_stopped(d: &Daemon, id: &str, token: &str, error: Option<String>) {
+    let report_to_parent = {
+        let mut chats = d.chats.lock().unwrap();
+        let Some(c) = chats.get_mut(id) else { return };
+        if c.token != token {
+            return; // the chat has already been restarted
+        }
+        if let Some(target) = c.info.handoff.filter(|target| *target != c.info.harness) {
+            launch_handoff(d, c, target);
+            save(d.port, &chats);
+            let _ = d.changed.send(());
+            return;
+        }
+        let report = c.info.parent.is_some() && !c.info.archived && !c.info.watch;
+        c.info.running = false;
+        c.info.busy = false;
+        c.gate.taken = None;
+        let why = error.as_deref().unwrap_or("exited");
+        let report = report.then(|| format!("sub-agent stopped: {why}"));
+        push(d.port, c, Event::Stopped { error });
+        let _ = d.changed.send(());
+        report
+    };
+    if let Some(report) = report_to_parent {
+        let _ = notify_parent(d, id, &report, false, false);
+    }
 }
 
 /// Most a message may carry; base64 in one WebSocket frame must stay under axum's 16 MiB.
@@ -979,7 +1078,7 @@ fn enqueue(d: &Daemon, chat: &str, mut turn: Turn) -> Result<(), String> {
             "chat {chat} mirrors a session run elsewhere; it is read-only"
         ));
     }
-    if !c.info.running || c.gate.closed {
+    if !c.info.running || (c.gate.closed && c.info.handoff.is_none()) {
         return Err(format!("chat {chat} is not running"));
     }
     if c.queue.turns.len() >= QUEUE {
@@ -1704,11 +1803,6 @@ fn record(d: &Daemon, chat: &str, event: Event) {
             }
             let _ = d.changed.send(());
         }
-        Event::Stopped { .. } => {
-            c.info.running = false;
-            c.info.busy = false;
-            let _ = d.changed.send(());
-        }
         // `approvals` changed just before these were recorded.
         Event::ApprovalRequested { .. } | Event::ApprovalResolved { .. } => {
             c.info.waiting = !c.approvals.is_empty();
@@ -1722,8 +1816,12 @@ fn record(d: &Daemon, chat: &str, event: Event) {
             let _ = d.changed.send(());
         }
         Event::SessionStarted { session_id } => {
-            if c.info.session.as_ref() != Some(session_id) {
+            if c.info.session.as_ref() != Some(session_id) || c.info.handoff == Some(c.info.harness)
+            {
                 c.info.session = Some(session_id.clone());
+                if c.info.handoff == Some(c.info.harness) {
+                    c.info.handoff = None;
+                }
                 save_list = true;
             }
         }
@@ -1753,7 +1851,9 @@ fn busy(log: &[Event]) -> bool {
         .rev()
         .find_map(|e| match e {
             Event::User { .. } => Some(true),
-            Event::TurnCompleted { .. } | Event::Stopped { .. } => Some(false),
+            Event::TurnCompleted { .. } | Event::Stopped { .. } | Event::HarnessChanged { .. } => {
+                Some(false)
+            }
             _ => None,
         })
         .unwrap_or(false)
@@ -1785,7 +1885,8 @@ fn archive(d: &Daemon, chat: &str) -> Result<(), String> {
     let cwd = {
         let mut chats = d.chats.lock().unwrap();
         let c = chats.get_mut(chat).ok_or(format!("no chat {chat}"))?;
-        if c.info.busy || !c.queue.turns.is_empty() {
+        if c.info.busy || !c.queue.turns.is_empty() || (c.info.running && c.info.handoff.is_some())
+        {
             return Err(format!("chat {chat} is working; wait until it is idle"));
         }
         c.info.archived = true;
@@ -2218,6 +2319,7 @@ fn list(d: &Daemon) -> ServerMsg {
         chats,
         tree,
         usage,
+        harness_switches: HARNESS_SWITCHES.to_vec(),
         version: Some(crate::version::current()),
     }
 }
@@ -2488,6 +2590,7 @@ mod tests {
             id: id.into(),
             name: id.into(),
             harness: Harness::Claude,
+            handoff: None,
             session: None,
             model: None,
             permission_mode: "auto".into(),
@@ -2668,6 +2771,92 @@ mod tests {
                 .contains("close it there first")
         );
         assert!(take_over(&d, "nope").is_err());
+    }
+
+    #[tokio::test]
+    async fn switch_keeps_the_chat_queue_and_live_subscription() {
+        for route in HARNESS_SWITCHES {
+            check_switch(route.from, route.to).await;
+        }
+    }
+
+    async fn check_switch(from: Harness, to: Harness) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let dir = state_dir(port);
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::create_dir(dir.join("events")).unwrap();
+        std::fs::create_dir(dir.join("queue")).unwrap();
+        let d = Daemon {
+            chats: Default::default(),
+            tree: Default::default(),
+            token: Default::default(),
+            settings: Default::default(),
+            port,
+            changed: broadcast::channel(8).0,
+            usage: Default::default(),
+        };
+        let mut original = info("switch", None, true);
+        original.cwd = dir.join("absent"); // the incoming runner fails without opening either CLI
+        original.harness = from;
+        original.session = Some("original-session".into());
+        original.model = Some("original-model".into());
+        original.workspace = Some("project".into());
+        let (live, mut events) = broadcast::channel(8);
+        let first = Event::Text {
+            text: "Original transcript".into(),
+        };
+        let c = Chat {
+            info: original,
+            log: vec![first.clone()],
+            live,
+            wake: Default::default(),
+            gate: Gate::default(),
+            queue: Queue::default(),
+            approvals: HashMap::new(),
+            token: "old-token".into(),
+        };
+        d.chats.lock().unwrap().insert("switch".into(), c);
+
+        switch_harness(&d, "switch", to).unwrap();
+        assert!(switch_harness(&d, "switch", to).is_err());
+        enqueue(
+            &d,
+            "switch",
+            Turn {
+                id: "next".into(),
+                text: "next turn".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(d.chats.lock().unwrap()["switch"].info.harness, from);
+        runner_stopped(&d, "switch", "old-token", None);
+
+        let (seq, event) = events.recv().await.unwrap();
+        assert_eq!(seq, 2);
+        assert!(matches!(event, Event::Queued { .. }));
+        assert_eq!(
+            events.recv().await.unwrap(),
+            (3, Event::HarnessChanged { from, to })
+        );
+        assert!(matches!(
+            events.recv().await.unwrap(),
+            (4, Event::Stopped { .. })
+        ));
+        {
+            let chats = d.chats.lock().unwrap();
+            let c = &chats["switch"];
+            assert_eq!(c.info.harness, to);
+            assert_eq!(c.info.handoff, Some(to)); // a failed launch is retryable
+            assert_eq!(c.info.session, None);
+            assert_eq!(c.info.model, None);
+            assert_eq!(c.info.workspace.as_deref(), Some("project"));
+            assert_eq!(c.log[0], first);
+            assert_eq!(c.queue.turns[0].id, "next");
+            assert!(!c.info.running);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

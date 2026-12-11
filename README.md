@@ -12,6 +12,11 @@ Run coding agents (Claude Code, Codex) on your machines, together.
 Claude Code and Codex sessions open in a terminal on the daemon's machine (or in Conductor) show up by themselves, read-only,
 until their terminal closes.
 
+For an idle or stopped chat managed by Faden, choose a harness from the composer's **Agent** dropdown
+or use the switch action in the chat's sidebar menu. The new session starts in the same worktree with the
+recorded conversation and tool results from the Faden log. Queued messages stay queued and the next
+turn runs in the selected harness.
+
 Sub-agents: an agent's `spawn` tool starts a chat in its own worktree, shown under it, which merges its
 own work and reports back. With `peer` the new chat is top-level instead, reports to no one and waits
 for you. `faden detach <chat>` ("Make top-level" in the sidebar's right-click menu) makes an existing

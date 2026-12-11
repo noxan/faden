@@ -4,6 +4,7 @@ mod codex;
 mod conductor;
 mod daemon;
 mod event;
+mod handoff;
 mod install;
 mod mcp;
 mod proto;
