@@ -16,6 +16,8 @@
   #settings .usage { margin-bottom: 4px; } #settings .usage .hot { color: light-dark(#b07800, #e0b040); font-weight: 600; }
   nav .chat { display: flex; align-items: center; white-space: pre; position: relative; }
   nav .chevron { opacity: 0; transition: opacity 0.15s ease; } nav :hover > button > .chevron, nav button:focus-visible > .chevron { opacity: 1; }
+  /* Project and machine chevrons hang in the left gutter like a chat row's fold, so labels keep their place. */
+  nav .project, nav .machine { position: relative; padding-left: 22px; } nav .project .chevron, nav .machine .chevron { position: absolute; left: 6px; top: 50%; translate: 0 -50%; width: 11px; height: 11px; color: #999; }
   nav .fold { position: absolute; width: 18px; padding: 0; border: 0; background: none; color: #999; font: inherit; cursor: pointer; opacity: 0; }
   nav .chat:hover .fold, nav .fold:focus-visible { opacity: 1; }
   nav .chat:hover .fold + .branch, nav .fold:focus-visible + .branch { visibility: hidden; }

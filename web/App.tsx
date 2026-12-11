@@ -165,7 +165,7 @@ function Nav() {
           const head = (cls: string, label: string, title: string, key: string, add?: [string, () => void], github?: string) => (
             <div className={cls} title={title}>
               <button className="label" aria-expanded={!folded.includes(key)} onClick={() => fold(key)}>
-                <Chevron open={!folded.includes(key)} /> {github && <img className="org" src={`${github.split("/").slice(0, 4).join("/")}.png?size=32`} alt="" />}{label}
+                <Chevron open={!folded.includes(key)} />{github && <img className="org" src={`${github.split("/").slice(0, 4).join("/")}.png?size=32`} alt="" />}{label}
               </button>
               {add && !archive && (
                 <button className="rm" disabled={!m.up} title={add[0]} aria-label={add[0]} onClick={add[1]}>
@@ -178,7 +178,7 @@ function Nav() {
             <Fragment key={m.name}>
               <div className="machine">
                 <button aria-expanded={!folded.includes(`machine:${m.name}`)} onClick={() => fold(`machine:${m.name}`)}>
-                  <Chevron open={!folded.includes(`machine:${m.name}`)} /> {m.up ? m.name : `${m.name} (offline)`}
+                  <Chevron open={!folded.includes(`machine:${m.name}`)} />{m.up ? m.name : `${m.name} (offline)`}
                 </button>
               </div>
               {!folded.includes(`machine:${m.name}`) && <>
