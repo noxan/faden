@@ -112,7 +112,7 @@ function Nav() {
                   </span>
                   {review && <a className="chat-pr" href={review.url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>{`PR #${review.number} · ${PR_STATUS[review.status]}`}</a>}
                 </span>
-                {!c.archived && m.tree.workspaces.some((x: any) => x.id === c.workspace && !x.branch) && <span className="unsafe" title="Runs in the main checkout, not a worktree">⚠</span>}
+                {!c.archived && m.tree.workspaces.some((x: any) => x.id === c.workspace && !x.branch) && <span className="tried" title="Runs in the main checkout, not its own worktree: edits land directly in your repo">no worktree</span>}
                 {c.workspace && onMain(m.tree, c.workspace) && <span className="tried" title="Tried on main: the main checkout shows this chat's worktree">on main</span>}
                 {!c.busy && !(c.running && c.switching) && (
                   <button
