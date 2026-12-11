@@ -3,7 +3,8 @@
 Run coding agents (Claude Code, Codex) on your machines, together.
 
     cargo run -- serve                      # daemon, ws://127.0.0.1:7777
-    cargo build && target/debug/faden serve --replace   # restart on a new build, even mid-turn; detaches, logs to ~/.faden/<port>/daemon.log
+    cargo build && target/debug/faden install   # macOS: run it under launchd (at login, restarted on exit, keychain works)
+    cargo build && target/debug/faden serve --replace   # restart on a new build, even mid-turn; installed: launchd restarts it, else it detaches
     cargo run -- new claude --cwd ~/code/x  # prints a chat id; name it with a second argument
     cargo run -- send <chat> "hello"
     cargo run -- watch <chat>

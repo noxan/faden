@@ -168,6 +168,9 @@ pub fn load_settings() -> anyhow::Result<Settings> {
 
 pub async fn serve(port: u16, replace: bool, detached: bool) -> anyhow::Result<()> {
     if replace && !detached {
+        if crate::install::installed(port) {
+            return crate::install::restart(port).await;
+        }
         return detach(port);
     }
     let daemon = Daemon {

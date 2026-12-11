@@ -4,6 +4,7 @@ mod codex;
 mod conductor;
 mod daemon;
 mod event;
+mod install;
 mod mcp;
 mod proto;
 #[cfg(feature = "iroh")]
@@ -59,6 +60,11 @@ enum Cmd {
         #[arg(long, requires = "session")]
         watch: bool,
     },
+    /// Run the daemon as a launchd agent: at login, restarted on exit, in your GUI session
+    /// (where harnesses can read their keychain logins). `serve --replace` then restarts it.
+    Install,
+    /// Stop the launchd agent and remove it.
+    Uninstall,
     /// List chats.
     Ls,
     /// Print the latest Claude and Codex rate-limit usage, one JSON line per harness.
@@ -144,6 +150,8 @@ async fn main() {
             )
             .await
         }
+        Cmd::Install => install::install(port),
+        Cmd::Uninstall => install::uninstall(port),
         Cmd::Ls => client::ls(port).await,
         Cmd::Usage => client::usage(port).await,
         Cmd::Repo {
