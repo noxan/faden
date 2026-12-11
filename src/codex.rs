@@ -577,16 +577,16 @@ pub async fn run<F: Future<Output = bool>>(
 
     while let Some(turn) = inbox.recv().await {
         emit(turn.started());
-        let input = json!([{"type": "text", "text": turn.prompt()}]);
-        let started = rpc
-            .call(
-                "turn/start",
-                json!({"threadId": thread_id, "input": input}),
-                emit,
-                ask,
-            )
-            .await?;
-        let turn_id = started["turn"]["id"].clone();
+        // Compaction has no turn/start; it runs as a turn of its own, ending in turn/completed.
+        let compact = turn.prompt().trim() == "/compact";
+        let (method, params) = if compact {
+            ("thread/compact/start", json!({"threadId": thread_id}))
+        } else {
+            let input = json!([{"type": "text", "text": turn.prompt()}]);
+            ("turn/start", json!({"threadId": thread_id, "input": input}))
+        };
+        let started = rpc.call(method, params, emit, ask).await?;
+        let turn_id = started["turn"]["id"].clone(); // null for compaction: an interrupt is a no-op
 
         // Usage arrives in its own notification just before turn/completed.
         let mut usage = None;
