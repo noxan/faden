@@ -553,6 +553,9 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
             .err()
             .map(error),
         ClientMsg::Archive { chat } => Some(archive(d, &chat).map_or_else(error, |_| list(d))),
+        ClientMsg::Rename { chat, name } => {
+            Some(set_name(d, &chat, &name).map_or_else(error, |_| list(d)))
+        }
         ClientMsg::Try { workspace } => {
             Some(try_on_main(d, &workspace, false).map_or_else(error, |_| list(d)))
         }
@@ -2200,6 +2203,11 @@ fn load_or_create_token() -> anyhow::Result<String> {
 
 /// Rename a chat after its first message; on any failure it keeps its ship name.
 async fn infer_name(d: Daemon, chat: String, text: String) {
+    let name_of = || {
+        let chats = d.chats.lock().unwrap();
+        chats.get(&chat).map(|c| c.info.name.clone())
+    };
+    let before = name_of();
     let prompt = format!(
         "Give the best two-word title for the task in this message to a coding agent. \
          Reply with the two words only.\n\n{}",
@@ -2224,27 +2232,40 @@ async fn infer_name(d: Daemon, chat: String, text: String) {
     let Ok(out) = out else { return };
     let stdout = String::from_utf8_lossy(&out.stdout);
     let name = stdout.lines().next().unwrap_or("").trim().trim_matches('"');
-    if !out.status.success() || name.is_empty() || name.chars().count() > 60 {
-        return;
+    // Renamed by hand meanwhile: that title stays.
+    if out.status.success() && name_of() == before {
+        let _ = set_name(&d, &chat, name);
+    }
+}
+
+/// Retitle a chat; the branch of a worktree it works in alone follows, if it was named after it.
+pub fn set_name(d: &Daemon, chat: &str, name: &str) -> Result<String, String> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 60 {
+        return Err("a name has 1 to 60 characters".into());
     }
     let (old, ws) = {
         let mut chats = d.chats.lock().unwrap();
-        let Some(c) = chats.get_mut(&chat) else {
-            return;
-        };
+        let c = chats.get_mut(chat).ok_or(format!("no chat {chat}"))?;
+        c.info.auto_name = false;
         let old = std::mem::replace(&mut c.info.name, name.to_string());
         let ws = c.info.workspace.clone();
-        // Only a worktree this chat alone works in follows its name.
-        let alone = !chats
-            .values()
-            .any(|o| o.info.id != chat && o.info.workspace == ws && !o.info.archived);
+        let alone = alone(&chats, chat, ws.as_deref());
         save(d.port, &chats);
         (old, ws.filter(|_| alone))
     };
     if let Some(ws) = ws {
-        rename_branch(&d, &ws, &slug(&old), &slug(name));
+        rename_branch(d, &ws, &slug(&old), &slug(name));
     }
     let _ = d.changed.send(());
+    Ok(format!("renamed to {name}"))
+}
+
+/// Is `chat` the only unarchived chat in workspace `ws`?
+fn alone(chats: &HashMap<String, Chat>, chat: &str, ws: Option<&str>) -> bool {
+    !chats
+        .values()
+        .any(|o| o.info.id != chat && o.info.workspace.as_deref() == ws && !o.info.archived)
 }
 
 /// Rename workspace `ws`'s branch `from` to `to`, if it is still `from` and `to` is free.
@@ -2477,6 +2498,79 @@ mod tests {
                 .contains("close it there first")
         );
         assert!(take_over(&d, "nope").is_err());
+    }
+
+    #[test]
+    fn a_branch_follows_its_chats_name() {
+        let wt = std::env::temp_dir().join(format!("faden-name-{}", random_hex(4)));
+        std::fs::create_dir_all(&wt).unwrap();
+        let g = |a: &[&str]| {
+            let c = [
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ];
+            git(&wt, &[&c[..], a].concat()).unwrap()
+        };
+        g(&["init", "-q", "-b", "model-selection"]);
+        g(&["commit", "-q", "--allow-empty", "-m", "init"]);
+        let d = Daemon {
+            chats: Default::default(),
+            tree: Default::default(),
+            token: Default::default(),
+            settings: Default::default(),
+            port: 0,
+            changed: broadcast::channel(1).0,
+            usage: Default::default(),
+        };
+        d.tree.lock().unwrap().workspaces = vec![Workspace {
+            id: "w".into(),
+            project: "p".into(),
+            name: "model-selection".into(),
+            branch: Some("model-selection".into()),
+            path: wt.clone(),
+            parent_chat: None,
+            trial: None,
+        }];
+        let add = |id: &str, name: &str| {
+            let mut i = info(id, None, true);
+            i.name = name.into();
+            i.workspace = Some("w".into());
+            let chat = Chat {
+                info: i,
+                log: vec![],
+                live: broadcast::channel(1).0,
+                wake: Default::default(),
+                gate: Gate::default(),
+                queue: Queue::default(),
+                approvals: HashMap::new(),
+                token: String::new(),
+            };
+            d.chats.lock().unwrap().insert(id.into(), chat);
+        };
+        let name = || d.chats.lock().unwrap()["a"].info.name.clone();
+        let recorded = || d.tree.lock().unwrap().workspaces[0].branch.clone().unwrap();
+        add("a", "Model Selection");
+
+        // Title → branch.
+        assert!(set_name(&d, "a", "  ").is_err());
+        assert!(set_name(&d, "a", &"x".repeat(61)).is_err());
+        assert!(set_name(&d, "nope", "x").is_err());
+        set_name(&d, "a", " Basic Design ").unwrap();
+        assert_eq!(name(), "Basic Design");
+        assert_eq!(recorded(), "basic-design");
+        assert_eq!(g(&["branch", "--show-current"]), "basic-design");
+
+        // A shared worktree: the branch stays.
+        add("b", "b");
+        d.chats.lock().unwrap().get_mut("a").unwrap().info.name = "basic-design".into();
+        d.chats.lock().unwrap().get_mut("a").unwrap().info.name = "polish".into();
+        set_name(&d, "a", "Shared").unwrap();
+        assert_eq!(recorded(), "basic-design");
+        let _ = std::fs::remove_dir_all(&wt);
     }
 
     #[test]

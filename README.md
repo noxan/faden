@@ -12,6 +12,10 @@ Run coding agents (Claude Code, Codex) on your machines, together.
 Claude Code and Codex sessions open in a terminal on the daemon's machine (or in Conductor) show up by themselves, read-only,
 until their terminal closes.
 
+Names: a chat is titled from its first message; retitle it with `faden rename <chat> <name>`, by
+right-clicking it in the web sidebar, or let its agent do it. A chat alone in its worktree takes its
+branch along if the branch was named after it.
+
 Try on main: `faden try <chat>` makes the repo's main checkout show that chat's worktree exactly (its
 HEAD, uncommitted and untracked changes) so you can build it there; run it again to refresh, and
 `faden try <chat> --undo` puts main back (branch, edits and all). Main's own edits are stashed meanwhile;
@@ -33,7 +37,7 @@ anything not already allowed.
 
 Security: `~/.faden/token` is the human's key to everything (CLI, web UI, approvals); keep it out
 of shared links. Each harness gets its own token instead, good only for its chat's `spawn`,
-`notify_parent` and `todos`, passed in a 0600 file rather than on the command line. A Codex chat (sandboxed)
+`notify_parent`, `rename` and `todos`, passed in a 0600 file rather than on the command line. A Codex chat (sandboxed)
 can only start Codex sub-agents. Claude chats are told not to read `~/.faden/token`, but that is
 a speed bump: **an unsandboxed agent running as your user can read the token and do anything you
 can, including answering its own approvals**, as can one that edits Faden's own code. Approvals

@@ -51,7 +51,11 @@ function Nav() {
                     const q = `Delete ${w.name}'s worktree and branch? Its chats are archived; unmerged commits are lost. Uncommitted changes block this.`;
                     if (confirm(q)) send(m, { type: "delete_workspace", workspace: w.id });
                   }]);
-                  if (items.length && !archive && m.up) e.preventDefault(), setMenu({ x: e.clientX, y: e.clientY, items });
+                  items.push(["Rename", () => {
+                    const name = prompt("New name", c.name)?.trim();
+                    if (name) send(m, { type: "rename", chat: c.id, name });
+                  }]);
+                  if (!archive && m.up) e.preventDefault(), setMenu({ x: e.clientX, y: e.clientY, items });
                 }}
               >
                 {depth > 0 && <span className="branch">└</span>}
