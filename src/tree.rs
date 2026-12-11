@@ -50,6 +50,9 @@ pub struct Trial {
     pub back: String,
     /// Sha of the stash holding main's own uncommitted work, if it had any.
     pub stash: Option<String>,
+    /// Sha main was at when first tried; a branch with nothing beyond it is not "merged".
+    #[serde(default)]
+    pub base: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

@@ -68,6 +68,7 @@ pub fn try_on(
             };
             Trial {
                 workspace: id.into(),
+                base: git(main, &["rev-parse", "HEAD"])?,
                 back,
                 stash,
             }
@@ -92,13 +93,16 @@ pub fn undo(main: &Path, t: &Trial) -> Result<Option<String>, String> {
 }
 
 /// Whether all `main` shows for `t` is in `t.back` now: the try holds no uncommitted edits and
-/// its commit, and `branch` while it exists, are ancestors of `t.back`.
+/// its commit, and `branch` while it exists, are ancestors of `t.back`, and its commit was not
+/// already in main when first tried (a branch without commits of its own stays tried).
 pub fn merged(main: &Path, t: &Trial, branch: &str) -> bool {
-    let anc = |c: &str| git(main, &["merge-base", "--is-ancestor", c, &t.back]).is_ok();
+    let is_anc = |c: &str, of: &str| git(main, &["merge-base", "--is-ancestor", c, of]).is_ok();
+    let anc = |c: &str| is_anc(c, &t.back);
     let tree = |c: &str| git(main, &["rev-parse", &format!("{c}^{{tree}}")]).ok();
     let head = format!("refs/heads/{branch}");
     tree("HEAD").is_some_and(|h| tree("HEAD~1") == Some(h))
         && anc("HEAD~1")
+        && !is_anc("HEAD~1", &t.base)
         && (git(main, &["rev-parse", "--verify", "-q", &head]).is_err() || anc(&head))
 }
 
@@ -198,6 +202,14 @@ mod tests {
         assert_eq!(r(&m, "mine").as_deref(), Some("main untracked"));
         assert_eq!(r(&m, "c"), None);
         assert_eq!(r(&m, "new"), None);
+
+        // A branch without commits of its own, nothing uncommitted: not merged.
+        g(&m, &["branch", "empty", "trunk"]);
+        let ewt = base.join("ewt");
+        g(&m, &["worktree", "add", "-q", ewt.to_str().unwrap(), "empty"]);
+        let t = try_on(&m, &ewt, "w2", "empty", None).unwrap();
+        assert!(!merged(&m, &t, "empty"));
+        assert_eq!(undo(&m, &t), Ok(None));
 
         // feat, all committed, is merged into trunk from elsewhere: the try is merged.
         g(&wt, &["add", "-A"]);
