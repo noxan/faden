@@ -7,7 +7,7 @@
 
 use crate::claude::{Terminal, check_session_id, tool_output};
 use crate::daemon::Inbox;
-use crate::event::{Event, Usage, Window};
+use crate::event::{Event, SlashCommand, Usage, Window};
 use crate::proto::Harness;
 use anyhow::{Context, anyhow, bail};
 use serde_json::{Value, json};
@@ -572,7 +572,14 @@ pub async fn run<F: Future<Output = bool>>(
     let thread_id = str_of(&thread["thread"]["id"]);
     emit(Event::SessionStarted {
         session_id: thread_id.clone(),
-        commands: vec!["compact".into()],
+    });
+    emit(Event::Commands {
+        commands: vec![SlashCommand {
+            name: "compact".into(),
+            description: "Summarize the conversation to free context".into(),
+            hint: None,
+            args: vec![],
+        }],
     });
 
     while let Some(turn) = inbox.recv().await {

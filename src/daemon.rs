@@ -1690,18 +1690,15 @@ fn record(d: &Daemon, chat: &str, event: Event) {
             c.info.busy = true;
             let _ = d.changed.send(());
         }
-        Event::SessionStarted {
-            session_id,
-            commands,
-        } => {
+        Event::SessionStarted { session_id } => {
             if c.info.session.as_ref() != Some(session_id) {
                 c.info.session = Some(session_id.clone());
                 save_list = true;
             }
-            if !commands.is_empty() && c.info.commands != *commands {
-                c.info.commands = commands.clone();
-                save_list = true;
-            }
+        }
+        Event::Commands { commands } if c.info.commands != *commands => {
+            c.info.commands = commands.clone();
+            save_list = true;
         }
         _ => {}
     }

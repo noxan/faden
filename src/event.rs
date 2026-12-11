@@ -126,9 +126,10 @@ pub enum Event {
     },
     SessionStarted {
         session_id: String,
-        /// Slash commands the harness runs itself, without the slash.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        commands: Vec<String>,
+    },
+    /// The slash commands the harness runs itself.
+    Commands {
+        commands: Vec<SlashCommand>,
     },
     // ponytail: whole text blocks only; add TextDelta when the UI streams tokens.
     Text {
@@ -246,4 +247,24 @@ mod tests {
         assert_eq!(serde_json::from_str::<Event>(new).unwrap(), event);
         assert_eq!(serde_json::to_string(&event).unwrap(), new);
     }
+}
+
+/// A slash command the harness offers, for the UI's autocomplete.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SlashCommand {
+    /// Without the slash.
+    pub name: String,
+    pub description: String,
+    /// E.g. `<model>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+    /// Known values of its argument.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<Arg>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Arg {
+    pub value: String,
+    pub description: String,
 }
