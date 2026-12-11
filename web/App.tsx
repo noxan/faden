@@ -628,6 +628,7 @@ function Working({ evs }: { evs: Ev[] }) {
 
 function Log() {
   const ref = useRef<HTMLDivElement>(null);
+  const previousLayout = useRef<{ chat: typeof s.current; height: number }>(null);
   const c = s.current && s.current.m.chats[s.current.id];
   const busy = c && s.current!.m.list.find((x) => x.id === s.current!.id)?.busy;
   // Queued messages wait at the bottom until their turn starts (their User event arrives).
@@ -637,10 +638,15 @@ function Log() {
     if (e.type === "queued") queued.set(e.id, e);
     if (e.type === "unqueued" || e.type === "user") queued.delete(e.id);
   });
-  // Stay in place when older events were prepended, otherwise follow the newest line.
+  // Stay in place when older events were prepended or nothing grew (a status update);
+  // otherwise follow the newest line.
   useLayoutEffect(() => {
     const log = ref.current!;
-    log.scrollTop = s.keepFromBottom !== null ? log.scrollHeight - s.keepFromBottom : log.scrollHeight;
+    const height = log.scrollHeight;
+    const previous = previousLayout.current;
+    if (s.keepFromBottom !== null) log.scrollTop = height - s.keepFromBottom;
+    else if (!previous || previous.chat !== s.current || previous.height !== height) log.scrollTop = height;
+    previousLayout.current = { chat: s.current, height };
     s.keepFromBottom = null;
   });
   // Outcomes show inside their request's card.
