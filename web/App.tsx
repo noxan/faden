@@ -725,7 +725,7 @@ function Compose() {
           <button
             className="secondary"
             disabled={!m.up}
-            onClick={() => confirm("End claude in its terminal and continue this session here?") && restore(m, id, "take_over", true)}
+            onClick={() => confirm(`End ${info.harness} in its terminal and continue this session here?`) && restore(m, id, "take_over", true)}
           >
             Take over now
           </button>

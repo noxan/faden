@@ -9,7 +9,7 @@ Run coding agents (Claude Code, Codex) on your machines, together.
     cargo run -- send <chat> "hello"
     cargo run -- watch <chat>
 
-Claude Code sessions open in a terminal on the daemon's machine show up by themselves, read-only,
+Claude Code and Codex sessions open in a terminal on the daemon's machine (or in Conductor) show up by themselves, read-only,
 until their terminal closes.
 
 Try on main: `faden try <chat>` makes the repo's main checkout show that chat's worktree exactly (its
