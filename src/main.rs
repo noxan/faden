@@ -78,6 +78,8 @@ enum Cmd {
     Rm { chat: String },
     /// Make a sub-agent top-level: it stops reporting to its parent.
     Detach { chat: String },
+    /// Retitle a chat; a branch named after it follows.
+    Rename { chat: String, name: String },
     /// Show a chat's workspace (HEAD, edits, untracked files) on its repo's main checkout, to
     /// build it there; run again to refresh. `--undo` puts main back as it was.
     Try {
@@ -161,6 +163,7 @@ async fn main() {
         } => client::repo_add(port, path).await,
         Cmd::Rm { chat } => client::rm(port, chat).await,
         Cmd::Detach { chat } => client::detach(port, chat).await,
+        Cmd::Rename { chat, name } => client::rename(port, chat, name).await,
         Cmd::Try { chat, undo } => client::try_on_main(port, chat, undo).await,
         Cmd::Send { chat, message } => match client::send(port, chat, message).await {
             Ok(true) => std::process::exit(1), // the turn failed; its error was printed

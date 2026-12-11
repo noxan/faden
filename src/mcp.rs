@@ -3,7 +3,7 @@
 //! token is that chat's own: it acts as that chat only, and never opens the human's WebSocket API.
 
 use crate::daemon::{
-    Daemon, chat_token_ok, notify_parent, request_approval, set_todos, spawn_subagent,
+    Daemon, chat_token_ok, notify_parent, request_approval, set_name, set_todos, spawn_subagent,
 };
 use crate::proto::Harness;
 use axum::Json;
@@ -100,6 +100,16 @@ fn tools() -> Value {
             }
         },
         {
+            "name": "rename",
+            "description": "Retitle your own chat in the human's sidebar when the topic has changed. \
+                A branch named after the old title is renamed to match, if you are alone in its worktree.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"name": {"type": "string", "description": "A few words, at most 60 characters."}},
+                "required": ["name"]
+            }
+        },
+        {
             "name": "todos",
             "description": "Keep the human's todo list for this chat; call it whenever an item starts, \
                 changes or finishes. Each call replaces the whole list. The human edits it too: \
@@ -169,6 +179,7 @@ fn call(d: &Daemon, chat: &str, name: &Value, args: &Value) -> Value {
             let flag = |k: &str| args[k].as_bool().unwrap_or(false);
             notify_parent(d, chat, text, flag("wake"), flag("attention"))
         }
+        "rename" => set_name(d, chat, args["name"].as_str().unwrap_or_default()),
         "todos" => set_todos(d, chat, args["items"].clone()),
         other => Err(format!("unknown tool {other}")),
     };

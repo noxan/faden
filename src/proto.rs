@@ -177,6 +177,11 @@ pub enum ClientMsg {
     Detach {
         chat: String,
     },
+    /// Retitle a chat; a branch named after it follows.
+    Rename {
+        chat: String,
+        name: String,
+    },
     /// A worktree workspace: show its exact state on its project's main checkout (again, to
     /// refresh). The project's main workspace: put main back as it was.
     Try {

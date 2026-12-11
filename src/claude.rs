@@ -374,7 +374,7 @@ pub async fn run(
         // Echoes each message when Claude takes it up; see `Turn ends` below.
         "--replay-user-messages",
     ]);
-    // Faden's tools (spawn, notify_parent, todos), allowed without asking.
+    // Faden's tools (spawn, notify_parent, rename, todos), allowed without asking.
     // `timeout` outlives an approval card (10 min); the HTTP default gives up after 5 idle minutes.
     let faden = serde_json::json!({"type": "http", "url": mcp_url, "timeout": 660_000});
     let mcp = serde_json::json!({"mcpServers": {"faden": faden}});
@@ -400,7 +400,7 @@ pub async fn run(
         &deny.to_string(),
         // Not the whole server: `approve` is for Claude Code's own permission prompts.
         "--allowedTools",
-        "mcp__faden__spawn,mcp__faden__notify_parent,mcp__faden__todos",
+        "mcp__faden__spawn,mcp__faden__notify_parent,mcp__faden__rename,mcp__faden__todos",
         "--permission-prompt-tool",
         "mcp__faden__approve",
     ]);
