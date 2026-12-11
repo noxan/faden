@@ -168,6 +168,8 @@ pub struct Settings {
     /// would guard shell-level access from anywhere.
     // ponytail: opt-in until the self-hosted relay and device keys exist.
     pub iroh: bool,
+    /// Let file previews read any file the daemon's user can, not only project folders.
+    pub preview_any_file: bool,
 }
 
 impl Default for Settings {
@@ -178,6 +180,7 @@ impl Default for Settings {
             allowed_origins: vec![],
             relay: None,
             iroh: false,
+            preview_any_file: false,
         }
     }
 }
@@ -550,10 +553,17 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
                     result: Err(format!("no chat {chat}")),
                 });
             };
-            // Any path the daemon's user can read: the token holder's agents already have that reach.
+            // Project folders only by default, so a leaked token can't read ~/.ssh through previews.
+            let roots = (!d.settings.preview_any_file).then(|| {
+                let t = d.tree.lock().unwrap();
+                let repos = t.repos.iter().map(|r| r.path.clone());
+                repos
+                    .chain(t.workspaces.iter().map(|w| w.path.clone()))
+                    .collect()
+            });
             let out = out.clone();
             tokio::task::spawn_blocking(move || {
-                let result = preview_file(&cwd.join(expand(&path)));
+                let result = preview_file(&cwd.join(expand(&path)), roots);
                 let _ = out.send(ServerMsg::FilePreview { id, result });
             });
             None
@@ -1159,9 +1169,18 @@ fn runner_stopped(d: &Daemon, id: &str, token: &str, error: Option<String>) {
 /// Base64-encoded files must fit in one WebSocket frame.
 const MAX_FILE_BYTES: usize = 10 << 20;
 
-fn preview_file(path: &Path) -> Result<Upload, String> {
+/// `roots`: folders the file must be in, or `None` for anywhere.
+fn preview_file(path: &Path, roots: Option<Vec<PathBuf>>) -> Result<Upload, String> {
     let failed = |e| format!("cannot read file: {e}");
     let resolved = path.canonicalize().map_err(failed)?;
+    if let Some(roots) = roots {
+        let inside = |r: &PathBuf| r.canonicalize().is_ok_and(|r| resolved.starts_with(r));
+        if !roots.iter().any(inside) {
+            return Err("only files in project folders can be previewed \
+                        (preview_any_file in ~/.faden/settings.json allows others)"
+                .into());
+        }
+    }
     if !resolved.metadata().map_err(failed)?.is_file() {
         return Err("only regular files can be previewed".into());
     }
@@ -4029,6 +4048,10 @@ mod tests {
             usage: Default::default(),
             pull_requests: Default::default(),
         };
+        d.tree.lock().unwrap().repos = vec![crate::tree::Repo {
+            id: "r".into(),
+            path: cwd.clone(),
+        }];
         let mut info = info("a", None, false);
         info.cwd = cwd.clone();
         d.chats.lock().unwrap().insert(
@@ -4071,26 +4094,39 @@ mod tests {
             matches!(rx.recv().await, Some(ServerMsg::FilePreview { id, result: Err(error) })
             if id == "missing" && error.starts_with("cannot read file:"))
         );
+        let outside = temp("preview-outside");
+        std::fs::write(&outside, b"secret").unwrap();
+        let request = ClientMsg::ReadFile {
+            chat: "a".into(),
+            id: "outside".into(),
+            path: outside.clone(),
+        };
+        assert!(handle(&d, request, &out).is_none());
+        assert!(
+            matches!(rx.recv().await, Some(ServerMsg::FilePreview { result: Err(error), .. })
+            if error.starts_with("only files in project folders"))
+        );
+        std::fs::remove_file(outside).unwrap();
         std::fs::remove_dir_all(cwd).unwrap();
     }
 
     #[test]
     fn preview_accepts_only_regular_files_up_to_the_limit() {
         assert_eq!(
-            preview_file(&std::env::temp_dir()).unwrap_err(),
+            preview_file(&std::env::temp_dir(), None).unwrap_err(),
             "only regular files can be previewed"
         );
         let path = temp("preview-size");
         let file = std::fs::File::create(&path).unwrap();
         file.set_len(MAX_FILE_BYTES as u64).unwrap();
-        let preview = preview_file(&path).unwrap();
+        let preview = preview_file(&path, None).unwrap();
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(preview.data)
             .unwrap();
         assert_eq!(bytes.len(), MAX_FILE_BYTES);
         file.set_len(MAX_FILE_BYTES as u64 + 1).unwrap();
         assert_eq!(
-            preview_file(&path).unwrap_err(),
+            preview_file(&path, None).unwrap_err(),
             "files over 10 MiB cannot be previewed"
         );
         std::fs::remove_file(path).unwrap();
