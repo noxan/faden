@@ -766,10 +766,13 @@ function NewChat() {
 const FONTS = ["SF Mono", "Menlo", "JetBrains Mono", "Fira Code", "Cascadia Code", "IBM Plex Mono", "Source Code Pro", "Iosevka"];
 const setPageFont = (name: string) => (document.body.style.fontFamily = name.trim() ? `"${name.trim()}", ui-monospace, monospace` : "");
 setPageFont(localStorage.getItem("faden.font") ?? "");
+const setEmojis = (on: boolean) => document.body.classList.toggle("no-emoji", !on);
+setEmojis(localStorage.getItem("faden.emoji") !== "off");
 
 function Settings() {
   const [machine, setMachine] = useState(0);
   const [font, setFont] = useState(localStorage.getItem("faden.font") ?? "");
+  const [emojis, setEmojisShown] = useState(localStorage.getItem("faden.emoji") !== "off");
   const [path, setPath] = useState("~/workspace/");
   useEffect(() => {
     machines.filter((m) => m.up).forEach((m) => send(m, { type: "list" }));
@@ -791,6 +794,18 @@ function Settings() {
           }}
         />
         <datalist id="fonts">{FONTS.map((f) => <option key={f} value={f} />)}</datalist>
+      </label>
+      <label>
+        <input
+          type="checkbox"
+          checked={emojis}
+          onChange={(e) => {
+            setEmojis(e.target.checked);
+            localStorage.setItem("faden.emoji", e.target.checked ? "on" : "off");
+            setEmojisShown(e.target.checked);
+          }}
+        />{" "}
+        Show agent emojis
       </label>
       <form onSubmit={submit}>
         {machines.length > 1 && (
