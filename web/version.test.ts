@@ -9,4 +9,5 @@ test("displays the daemon's version status", () => {
   expect(versionStatus(true, { ...current, behind: null })).toBe("unknown");
   expect(versionStatus(true, null)).toBe("unknown");
   expect(versionStatus(false, current)).toBe("offline");
+  expect(versionStatus(true, current, true)).toBe("outdated: rebuild and restart");
 });

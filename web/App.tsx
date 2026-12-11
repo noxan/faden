@@ -885,7 +885,7 @@ function Settings() {
       <h3>Machines</h3>
       {machines.map((m) => (
         <div className="usage" key={m.name}>
-          {m.name}{m.version && ` · ${m.version.version}`}{" · "}{versionStatus(m.up, m.version)}
+          {m.name}{m.version && ` · ${m.version.version}`}{" · "}{versionStatus(m.up, m.version, m.outdated)}
         </div>
       ))}
       {machines.some((m) => !m.me) && <h3>Members</h3>}

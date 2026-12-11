@@ -19,6 +19,7 @@ export type Machine = {
   ws: WebSocket | null; up: boolean; list: any[];
   usage: Usage[]; // latest rate-limit windows per harness
   version: DaemonVersion | null;
+  outdated: boolean; // the daemon rejected a message type newer than its build
   harnessSwitches: HarnessSwitch[];
   pullRequests: Record<string, PullRequestLookup>;
   tree: Tree; // repos' projects and workspaces, to group `list` by
@@ -43,7 +44,7 @@ const params = new URLSearchParams(location.hash.slice(1));
 const spec = params.get("d") ?? `local:${params.get("port") ?? 7777}:${params.get("token")}`;
 export const machines: Machine[] = spec.split(",").map((entry) => {
   const [name, port, token] = entry.split(":");
-  return { name, port, token, ws: null, up: false, list: [], usage: [], pullRequests: {}, version: null, harnessSwitches: [], tree: { projects: [], workspaces: [] }, chats: {}, me: null, owner: "", members: [], online: [], typing: {} };
+  return { name, port, token, ws: null, up: false, list: [], usage: [], pullRequests: {}, version: null, outdated: false, harnessSwitches: [], tree: { projects: [], workspaces: [] }, chats: {}, me: null, owner: "", members: [], online: [], typing: {} };
 });
 export const PAGE = 100;
 
@@ -173,6 +174,7 @@ function connect(m: Machine) {
   m.ws = new WebSocket(`ws://127.0.0.1:${m.port}/`, ["faden", m.token]);
   m.ws.onopen = () => {
     m.up = true;
+    m.outdated = false; // maybe a new build
     m.chats = {}; // a new daemon numbers events anew
     send(m, { type: "list" });
     flush(m);
@@ -227,6 +229,9 @@ function onMessage(m: Machine, msg: any) {
   const left = msg.type === "error" && /^archive (\S+): leaves (.*)$/.exec(msg.message);
   if (left && confirm(`Archive ${left[1]} anyway? Its worktree leaves ${left[2]}.`)) {
     send(m, { type: "archive", chat: left[1], force: true });
+  } else if (msg.type === "error" && /unknown variant/.test(msg.message)) {
+    if (!m.outdated) line("error", `${m.name}: daemon is outdated (${msg.message.split(", expected")[0]}): rebuild and restart`);
+    m.outdated = true;
   } else if (msg.type === "error") line("error", `${m.name}: ${msg.message}`);
   const c = m.chats[msg.chat];
   if (msg.type === "event" && c) {
