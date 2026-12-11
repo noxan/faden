@@ -2997,12 +2997,22 @@ async fn request_title(mut command: tokio::process::Command) -> Option<String> {
     if !out.status.success() {
         return None;
     }
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let name = stdout.trim().trim_matches('"').trim();
-    (name.lines().count() == 1
-        && name.split_whitespace().count() == 2
-        && name.chars().count() <= 60)
-        .then(|| name.to_owned())
+    clean_title(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// Models sometimes wrap the title in markdown (`**Fix Login**`); keep plain words.
+fn clean_title(reply: &str) -> Option<String> {
+    let name = reply.trim();
+    if name.lines().count() != 1 {
+        return None;
+    }
+    let words: Vec<&str> = name
+        .split_whitespace()
+        .map(|w| w.trim_matches(|c| matches!(c, '*' | '_' | '`' | '#' | '"')))
+        .filter(|w| !w.is_empty())
+        .collect();
+    let name = words.join(" ");
+    (words.len() == 2 && name.chars().count() <= 60).then_some(name)
 }
 
 /// Retitle a chat; the branch of a worktree it works in alone follows, if it was named after it.
@@ -3238,6 +3248,14 @@ pub fn random_hex(bytes: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn clean_title_strips_markdown() {
+        assert_eq!(clean_title("**Fix Login**\n").as_deref(), Some("Fix Login"));
+        assert_eq!(clean_title("`Fix` _Login_").as_deref(), Some("Fix Login"));
+        assert_eq!(clean_title("\"Fix Login\"").as_deref(), Some("Fix Login"));
+        assert_eq!(clean_title("one").as_deref(), None);
+    }
+
     use super::*;
 
     #[test]
