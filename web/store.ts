@@ -71,6 +71,9 @@ function bump() {
   version++;
   listeners.forEach((f) => f());
 }
+// A chat's backlog arrives one message per event; render the burst once, not oldest-first line by line.
+let frame = 0;
+const bumpSoon = () => (frame ||= requestAnimationFrame(() => ((frame = 0), bump())));
 
 function line(cls: string, text: string) {
   s.notes.push({ cls, text });
@@ -247,7 +250,7 @@ function onMessage(m: Machine, msg: any) {
       s.keepFromBottom = log.scrollHeight - log.scrollTop;
     }
   }
-  bump();
+  bumpSoon();
 }
 
 // Tell the others we're typing, at most every 2 s.
