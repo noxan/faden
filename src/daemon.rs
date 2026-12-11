@@ -554,7 +554,7 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
             .map(error),
         ClientMsg::Archive { chat } => Some(archive(d, &chat).map_or_else(error, |_| list(d))),
         ClientMsg::Try { workspace } => {
-            Some(try_on_main(d, &workspace).map_or_else(error, |_| list(d)))
+            Some(try_on_main(d, &workspace, false).map_or_else(error, |_| list(d)))
         }
         ClientMsg::DeleteWorkspace { workspace } => {
             Some(delete_workspace(d, &workspace).map_or_else(error, |_| list(d)))
@@ -1287,10 +1287,11 @@ fn new_workspace(
     Ok(chat)
 }
 
-/// `Try`: see `trial`. Saved and announced on success.
+/// `Try`: see `trial`. Saved and announced on success. `refresh_only`: a no-op unless `ws` is
+/// what main shows.
 // ponytail: git runs under the tree lock; a chat may start in main between the busy check and
 // the checkout.
-fn try_on_main(d: &Daemon, ws: &str) -> Result<(), String> {
+fn try_on_main(d: &Daemon, ws: &str, refresh_only: bool) -> Result<(), String> {
     let mut tree = d.tree.lock().unwrap();
     let w = tree
         .workspace(ws)
@@ -1302,6 +1303,9 @@ fn try_on_main(d: &Daemon, ws: &str) -> Result<(), String> {
         .position(|m| m.project == w.project && m.branch.is_none() && m.name == "main")
         .ok_or("project has no main workspace")?;
     let main = tree.workspaces[mi].clone();
+    if refresh_only && main.trial.as_ref().is_none_or(|t| t.workspace != w.id) {
+        return Ok(());
+    }
     if d.chats
         .lock()
         .unwrap()
@@ -1656,6 +1660,15 @@ fn record(d: &Daemon, chat: &str, event: Event) {
             {
                 c.queue.turns.remove(i);
                 save_queue(&queue_path(d.port, chat), &c.queue);
+            }
+            // A turn in the tried worktree ended: main shows its new state.
+            if let (Event::TurnCompleted { .. }, Some(ws)) = (&event, c.info.workspace.clone()) {
+                let d = d.clone();
+                tokio::task::spawn_blocking(move || {
+                    if let Err(e) = try_on_main(&d, &ws, true) {
+                        eprintln!("faden: refreshing the try on main: {e}");
+                    }
+                });
             }
             let _ = d.changed.send(());
         }
