@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { board, nextStatus, todoRows } from "./board";
+import { board, nextStatus, todoOf, todoRows } from "./board";
 
 test("rows: direct sub-agents, archived last, latest report wins, unknowns unset", () => {
   const list = [
@@ -44,4 +44,15 @@ test("todos link sub-agents by id or name; the rest stay listed", () => {
 
 test("a status click cycles through all four", () => {
   expect([nextStatus("open"), nextStatus("running"), nextStatus("waiting"), nextStatus("done")]).toEqual(["running", "waiting", "done", "open"]);
+});
+
+test("a sub-agent finds its parent's todo", () => {
+  const list = [
+    { id: "p", todos: [{ title: "a", status: "running", agent: "fix" }] },
+    { id: "2", name: "fix", parent: "p" },
+    { id: "3", name: "docs", parent: "p" },
+  ];
+  expect(todoOf(list[1], list)?.title).toBe("a");
+  expect(todoOf(list[2], list)).toBeUndefined();
+  expect(todoOf(list[0], list)).toBeUndefined();
 });

@@ -1,7 +1,7 @@
 import { FormEvent, Fragment, memo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { marked } from "marked";
 import DOMPurify from "dompurify";
-import { board, nextStatus, stateOf, type Todo, todoRows } from "./board";
+import { board, nextStatus, ORDER, stateOf, type Todo, todoOf, todoRows } from "./board";
 import { group } from "./group";
 import { harnessName, switchActions, switchTargets } from "./handoff";
 import { slash, suggest, type Suggestion } from "./slash";
@@ -60,6 +60,12 @@ function Nav() {
                       if (!isOpen(m, c.id)) open(m, c.id);
                       send(m, { type: "switch_harness", chat: c.id, harness: to });
                     }]);
+                  }
+                  // Status of the parent's todo naming this sub-agent: a human override, kept over the agent's next write.
+                  const t = todoOf(c, m.list);
+                  const p = m.list.find((x) => x.id === c.parent);
+                  if (t && p?.running && !p.archived && !p.watch) {
+                    for (const to of ORDER) if (to !== t.status) items.push([`Mark ${to}`, () => send(m, { type: "edit_todo", chat: p.id, op: { kind: "status", title: t.title, to } })]);
                   }
                   if (c.parent && !c.watch) items.push(["Make top-level", () => send(m, { type: "detach", chat: c.id })]);
                   if (w?.branch) items.push(["Delete worktree", () => {
