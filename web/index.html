@@ -119,6 +119,13 @@
   #settings input { padding: 4px; min-width: 0; flex: 1; }
   .md { white-space: normal; } .md > * { margin: 4px 0; } .md pre { background: light-dark(#f6f6f6, #222); padding: 8px; overflow: auto; }
   .md code { font-size: 13px; } .md table { border-collapse: collapse; } .md td, .md th { border: 1px solid light-dark(#ddd, #444); padding: 2px 6px; }
+  .file-preview { box-sizing: border-box; width: min(900px, calc(100vw - 32px)); max-height: calc(100vh - 32px); padding: 16px; border: 1px solid light-dark(#ccc, #444); border-radius: 6px; }
+  .file-preview::backdrop { background: #0005; }
+  .file-preview header { display: flex; align-items: center; gap: 12px; }
+  .file-preview h2 { flex: 1; min-width: 0; margin: 0; font-size: 16px; overflow-wrap: anywhere; }
+  .preview-path { color: light-dark(#666, #aaa); overflow-wrap: anywhere; }
+  .file-preview img { display: block; max-width: 100%; max-height: 70vh; object-fit: contain; }
+  .file-preview pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 </style>
 <div id="root" style="display: contents"></div>
 <script type="module" src="./main.tsx"></script>

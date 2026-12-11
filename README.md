@@ -49,6 +49,9 @@ edits made on main while trying block the undo until committed or discarded. The
 as "Try on main" / "Undo" (⌘B on the open chat toggles); a try refreshes by itself when a turn in its worktree ends.
 
 Web: `bun install` once, then `bun dev`, then open `http://localhost:3000/#token=$(cat ~/.faden/token)`.
+Click a local Markdown link or image in an agent reply to preview it. Relative paths start in
+the chat's working directory. Faden reads the file on the chat's machine and previews images
+and UTF-8 text up to 10 MiB. Other files within that limit can be downloaded.
 
 Versions follow semver and are bumped by hand in `Cargo.toml` in the commit that lands the change.
 Breaking protocol or CLI changes bump the major version, or the minor version while at 0.x. Features

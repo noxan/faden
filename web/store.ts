@@ -25,6 +25,13 @@ export type Machine = {
   chats: Record<string, Chat>;
 };
 
+type Preview = {
+  machine: Machine;
+  id: string;
+  path: string;
+  result?: { Ok: { name: string; data: string } } | { Err: string };
+};
+
 // One connection per machine's daemon; each daemon only knows its own chats.
 const params = new URLSearchParams(location.hash.slice(1));
 const spec = params.get("d") ?? `local:${params.get("port") ?? 7777}:${params.get("token")}`;
@@ -39,8 +46,10 @@ export const s = {
   notes: [] as { cls: string; text: string }[], // error lines, dropped when another chat opens
   keepFromBottom: null as number | null, // set when older events are prepended
   settings: false, // the settings page shows in place of the chat; opening a chat leaves it
+  preview: null as Preview | null,
 };
 export function showSettings() {
+  closePreview();
   s.settings = true;
   bump();
 }
@@ -64,6 +73,33 @@ function line(cls: string, text: string) {
 export function send(m: Machine, msg: object) {
   if (m.ws?.readyState !== WebSocket.OPEN) return line("error", `${m.name} is offline`);
   m.ws.send(JSON.stringify(msg));
+}
+
+let previewTimer: ReturnType<typeof setTimeout> | undefined;
+export function closePreview() {
+  clearTimeout(previewTimer);
+  if (s.preview) {
+    s.preview = null;
+    bump();
+  }
+}
+
+function finishPreview(preview: Preview, result: NonNullable<Preview["result"]>) {
+  clearTimeout(previewTimer);
+  preview.result = result;
+  bump();
+}
+
+export function previewFile(path: string) {
+  if (!s.current) return;
+  const { m, id: chat } = s.current;
+  clearTimeout(previewTimer);
+  const preview: Preview = { machine: m, id: crypto.randomUUID(), path };
+  s.preview = preview;
+  if (m.ws?.readyState !== WebSocket.OPEN) return finishPreview(preview, { Err: `${m.name} is offline` });
+  previewTimer = setTimeout(() => finishPreview(preview, { Err: "The daemon did not return a file" }), 30_000);
+  send(m, { type: "read_file", chat, id: preview.id, path });
+  bump();
 }
 
 // Messages sent while their machine is offline; they go out when it reconnects.
@@ -110,6 +146,7 @@ export function restore(m: Machine, id: string) {
 }
 
 export function open(m: Machine, id: string) {
+  closePreview();
   s.current = { m, id };
   s.notes = [];
   s.settings = false;
@@ -140,6 +177,7 @@ function connect(m: Machine) {
   };
   m.ws.onclose = () => {
     m.up = false;
+    if (s.preview?.machine === m && !s.preview.result) finishPreview(s.preview, { Err: `${m.name} went offline` });
     bump();
     if (alive) setTimeout(() => alive && connect(m), 1000);
   };
@@ -148,10 +186,15 @@ function connect(m: Machine) {
 machines.forEach(connect);
 import.meta.hot.dispose(() => {
   alive = false;
+  clearTimeout(previewTimer);
   machines.forEach((m) => m.ws?.close());
 });
 
 function onMessage(m: Machine, msg: any) {
+  if (msg.type === "file_preview") {
+    if (s.preview?.machine === m && s.preview.id === msg.id && !s.preview.result) finishPreview(s.preview, msg.result);
+    return;
+  }
   if (msg.type === "chats") {
     m.list = msg.chats;
     m.usage = msg.usage ?? [];

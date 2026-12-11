@@ -1,12 +1,12 @@
 import { FormEvent, Fragment, memo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { marked } from "marked";
 import DOMPurify from "dompurify";
 import { board, nextStatus, ORDER, stateOf, type Todo, todoOf, todoRows } from "./board";
+import { chatMarkdown, fileContent } from "./file-preview";
 import { group } from "./group";
 import { harnessName, switchActions, switchTargets } from "./handoff";
 import { slash, suggest, type Suggestion } from "./slash";
 import { away, CHAT_STATUSES, type ChatStatus, effectiveStatus, onMain, sidebar, tryActions } from "./sidebar";
-import { type Ev, type Machine, type PullRequestLookup, type Usage, PAGE, editOutbox, getVersion, isOpen, machines, open, outbox, post, restore, s, send, showSettings, subscribe } from "./store";
+import { type Ev, type Machine, type PullRequestLookup, type Usage, PAGE, closePreview, editOutbox, getVersion, isOpen, machines, open, outbox, post, previewFile, restore, s, send, showSettings, subscribe } from "./store";
 import { versionStatus } from "./version";
 
 // Only components here, so Fast Refresh swaps edits in place and keeps their state.
@@ -425,7 +425,7 @@ const Event = memo(function Event({ e, allowed, offline }: { e: Ev; allowed?: bo
     case "user": return e.from ? <Report e={e} /> : <div className="user">{e.text}</div>;
     // Agent output is untrusted: markdown only through DOMPurify, everything else as plain text.
     case "text":
-      return <div className="md" dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(marked.parse(e.text) as string) }} />;
+      return <div className="md" dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(chatMarkdown.parse(e.text, { async: false })) }} />;
     case "tool_started": return <div className="tool">{`▸ ${e.name} ${JSON.stringify(e.input).slice(0, 200)}`}</div>;
     case "tool_finished": return <div className={e.is_error ? "tool error" : "tool"}>{e.output.slice(0, 500)}</div>;
     case "subagent_started":
@@ -648,7 +648,15 @@ function Log() {
     c?.evs.filter((e) => e.type === "approval_resolved").map((e) => [e.id, e.allow]),
   );
   return (
-    <div id="log" ref={ref}>
+    <div id="log" ref={ref} onClick={(e) => {
+      if (!(e.target instanceof Element)) return;
+      const encoded = e.target.closest<HTMLButtonElement>("button[data-file-preview]")?.dataset.filePreview;
+      if (!encoded) return;
+      let path: string;
+      try { path = decodeURIComponent(encoded); } catch { return; }
+      e.preventDefault();
+      previewFile(path);
+    }}>
       {c && c.first !== null && c.first > 1 && s.current!.m.up && (
         <div
           id="more"
@@ -692,6 +700,40 @@ function Log() {
         ))}
       {s.notes.map((n, i) => <div key={`n${i}`} className={n.cls}>{n.text}</div>)}
     </div>
+  );
+}
+
+const MAX_INLINE_TEXT = 200_000;
+
+function FilePreview({ preview }: { preview: NonNullable<typeof s.preview> }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [content, setContent] = useState<{ url: string; image: boolean; text: string | null } | null>(null);
+  const [brokenImage, setBrokenImage] = useState(false);
+  const file = preview.result && "Ok" in preview.result ? preview.result.Ok : null;
+  const error = preview.result && "Err" in preview.result ? preview.result.Err : null;
+  useEffect(() => { dialog.current?.showModal(); }, []);
+  useEffect(() => {
+    if (!file) return;
+    const { blob, image, text } = fileContent(file.name, file.data);
+    const url = URL.createObjectURL(blob);
+    setContent({ url, image, text });
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
+  return (
+    <dialog className="file-preview" ref={dialog} onClose={closePreview} aria-labelledby="preview-title">
+      <header>
+        <h2 id="preview-title">{file?.name ?? "File preview"}</h2>
+        {content && file && <a href={content.url} download={file.name}>Download</a>}
+        <button type="button" onClick={() => dialog.current?.close()} autoFocus>Close</button>
+      </header>
+      <p className="preview-path">{preview.machine.name} · {preview.path}</p>
+      {error && <p className="error" role="alert">{error}</p>}
+      {!error && !content && <p role="status">Loading file…</p>}
+      {content?.image && !brokenImage && <img src={content.url} alt={file?.name} onError={() => setBrokenImage(true)} />}
+      {content && !content.image && content.text !== null && <pre>{content.text.slice(0, MAX_INLINE_TEXT)}</pre>}
+      {content && content.text !== null && content.text.length > MAX_INLINE_TEXT && <p>Showing the first {MAX_INLINE_TEXT.toLocaleString()} characters.</p>}
+      {(brokenImage || (content && !content.image && content.text === null)) && <p>Preview unavailable. Download to open this file.</p>}
+    </dialog>
   );
 }
 
@@ -1068,6 +1110,7 @@ export function App() {
           </>
         )}
       </main>
+      {s.preview && <FilePreview key={s.preview.id} preview={s.preview} />}
     </>
   );
 }
