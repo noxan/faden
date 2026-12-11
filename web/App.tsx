@@ -677,7 +677,6 @@ function Working({ evs }: { evs: Ev[] }) {
 
 function Log() {
   const ref = useRef<HTMLDivElement>(null);
-  const previousLayout = useRef<{ chat: typeof s.current; height: number }>(null);
   const c = s.current && s.current.m.chats[s.current.id];
   const busy = c && s.current!.m.list.find((x) => x.id === s.current!.id)?.busy;
   // Queued messages wait at the bottom until their turn starts (their User event arrives).
@@ -687,17 +686,9 @@ function Log() {
     if (e.type === "queued") queued.set(e.id, e);
     if (e.type === "unqueued" || e.type === "user") queued.delete(e.id);
   });
-  // Stay in place when older events were prepended or nothing grew (a status update);
-  // otherwise follow the newest line.
-  useLayoutEffect(() => {
-    const log = ref.current!;
-    const height = log.scrollHeight;
-    const previous = previousLayout.current;
-    if (s.keepFromBottom !== null) log.scrollTop = height - s.keepFromBottom;
-    else if (!previous || previous.chat !== s.current || previous.height !== height) log.scrollTop = height;
-    previousLayout.current = { chat: s.current, height };
-    s.keepFromBottom = null;
-  });
+  // #log is column-reverse, so the browser keeps it pinned to the bottom as events load or grow;
+  // only a newly opened chat needs sending there.
+  useLayoutEffect(() => void (ref.current!.scrollTop = 0), [s.current?.m, s.current?.id]);
   // Outcomes show inside their request's card.
   const outcomes = new Map<string, boolean>(
     c?.evs.filter((e) => e.type === "approval_resolved").map((e) => [e.id, e.allow]),
@@ -711,7 +702,7 @@ function Log() {
       try { path = decodeURIComponent(encoded); } catch { return; }
       e.preventDefault();
       previewFile(path);
-    }}>
+    }}><div>
       {c && c.first !== null && c.first > 1 && s.current!.m.up && (
         <div
           id="more"
@@ -756,7 +747,7 @@ function Log() {
           />
         ))}
       {s.notes.map((n, i) => <div key={`n${i}`} className={n.cls}>{n.text}</div>)}
-    </div>
+    </div></div>
   );
 }
 

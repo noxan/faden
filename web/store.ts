@@ -51,7 +51,6 @@ export const PAGE = 100;
 export const s = {
   current: null as { m: Machine; id: string } | null,
   notes: [] as { cls: string; text: string }[], // error lines, dropped when another chat opens
-  keepFromBottom: null as number | null, // set when older events are prepended
   settings: false, // the settings page shows in place of the chat; opening a chat leaves it
   preview: null as Preview | null,
 };
@@ -71,9 +70,6 @@ function bump() {
   version++;
   listeners.forEach((f) => f());
 }
-// A chat's backlog arrives one message per event; render the burst once, not oldest-first line by line.
-let frame = 0;
-const bumpSoon = () => (frame ||= requestAnimationFrame(() => ((frame = 0), bump())));
 
 function line(cls: string, text: string) {
   s.notes.push({ cls, text });
@@ -245,12 +241,8 @@ function onMessage(m: Machine, msg: any) {
   if (msg.type === "history" && c) {
     c.evs = msg.events.concat(c.evs);
     c.first = msg.first_seq;
-    if (isOpen(m, msg.chat)) {
-      const log = document.getElementById("log")!;
-      s.keepFromBottom = log.scrollHeight - log.scrollTop;
-    }
   }
-  bumpSoon();
+  bump();
 }
 
 // Tell the others we're typing, at most every 2 s.
