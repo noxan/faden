@@ -534,29 +534,33 @@ function Log() {
   );
 }
 
-// Machines have different paths, so each remembers its own folder.
-const cwdKey = (i: number) => `faden.cwd.${machines[i].name}`;
-const savedCwd = (i: number) => localStorage.getItem(cwdKey(i)) ?? "~/workspace/";
+// Machines have different projects, so each remembers its own pick.
+const projKey = (i: number) => `faden.project.${machines[i].name}`;
 
-// New chat in any folder (the daemon checks it; ~ is its home).
-// The folder is remembered; workspaces' own ＋ buttons use the harness picked here.
+// New chat always in a fresh worktree of a project (branch name optional; the daemon needs kebab-case).
+// The project is remembered; workspaces' own ＋ buttons use the harness picked here.
 function NewChat() {
+  useSyncExternalStore(subscribe, getVersion);
   const [machine, setMachine] = useState(Math.min(+(localStorage.getItem("faden.machine") ?? 0), machines.length - 1));
-  const [cwd, setCwd] = useState(() => savedCwd(machine));
+  const [picked, setPicked] = useState(() => localStorage.getItem(projKey(machine)) ?? "");
   const [harness, setHarness] = useState(localStorage.getItem("faden.harness") ?? "claude");
+  const [more, setMore] = useState(false);
+  const [name, setName] = useState("");
+  const projects = machines[machine].tree.projects;
+  const project = projects.find((p) => p.id === picked)?.id ?? projects[0]?.id ?? "";
   const submit = (ev: FormEvent) => {
     ev.preventDefault();
-    const dir = cwd.trim();
-    localStorage.setItem(cwdKey(machine), dir);
+    localStorage.setItem(projKey(machine), project);
     localStorage.setItem("faden.machine", String(machine));
     localStorage.setItem("faden.harness", harness);
-    send(machines[machine], { type: "create", harness, session: null, model: null, permission_mode: "auto", cwd: dir });
+    send(machines[machine], { type: "new_workspace", project, name: name.trim() || `chat-${Math.random().toString(16).slice(2, 6).padEnd(4, "0")}`, harness });
+    setName("");
   };
   return (
     <form id="new" onSubmit={submit}>
       <select id="machine" value={machine} onChange={(e) => {
         setMachine(+e.target.value);
-        setCwd(savedCwd(+e.target.value));
+        setPicked(localStorage.getItem(projKey(+e.target.value)) ?? "");
       }}>
         {machines.map((m, i) => <option key={m.name} value={i}>{m.name}</option>)}
       </select>
@@ -564,8 +568,12 @@ function NewChat() {
         <option>claude</option>
         <option>codex</option>
       </select>
-      <input placeholder="~/workspace/repo" required value={cwd} onChange={(e) => setCwd(e.target.value)} />
-      <button disabled={!machines[machine].up}>New chat</button>
+      <select id="project" value={project} onChange={(e) => setPicked(e.target.value)}>
+        {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+      </select>
+      <button disabled={!machines[machine].up || !project}>New chat</button>
+      <button type="button" id="more" aria-label="More options" title="More options" onClick={() => setMore(!more)}>{more ? "˄" : "˅"}</button>
+      {more && <input id="branch" placeholder="branch name (optional)" value={name} onChange={(e) => setName(e.target.value)} />}
     </form>
   );
 }
