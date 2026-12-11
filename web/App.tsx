@@ -564,12 +564,12 @@ function NewChat() {
       }}>
         {machines.map((m, i) => <option key={m.name} value={i}>{m.name}</option>)}
       </select>
+      <select id="project" value={project} onChange={(e) => setPicked(e.target.value)}>
+        {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+      </select>
       <select id="harness" value={harness} onChange={(e) => (setHarness(e.target.value), localStorage.setItem("faden.harness", e.target.value))}>
         <option>claude</option>
         <option>codex</option>
-      </select>
-      <select id="project" value={project} onChange={(e) => setPicked(e.target.value)}>
-        {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
       </select>
       <button disabled={!machines[machine].up || !project}>New chat</button>
       <button type="button" id="more" aria-label="More options" title="More options" onClick={() => setMore(!more)}>{more ? "˄" : "˅"}</button>
