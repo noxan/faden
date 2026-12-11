@@ -16,7 +16,7 @@ use axum::routing::{get, post};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -226,6 +226,10 @@ pub async fn serve(port: u16, replace: bool, detached: bool) -> anyhow::Result<(
     sweep(port); // after binding: no live daemon owns this port's harnesses
     restore(&daemon)?; // after binding: a second daemon must not start the same agents
     tokio::spawn(discover(daemon.clone()));
+    std::thread::spawn({
+        let d = daemon.clone();
+        move || untry_merged(&d)
+    });
     eprintln!("faden: listening on ws://127.0.0.1:{port}");
     axum::serve(listener, app).await?;
     Ok(())
@@ -1446,6 +1450,54 @@ fn try_on_main(d: &Daemon, ws: &str, refresh_only: bool) -> Result<(), String> {
     drop(tree);
     let _ = d.changed.send(());
     Ok(())
+}
+
+/// Undo a try once its branch is merged into the branch main was on, however it got merged.
+/// An undo that would lose main's edits is refused and reported once to the tried chats.
+fn untry_merged(d: &Daemon) {
+    let mut warned = HashSet::new();
+    loop {
+        let tried: Vec<_> = {
+            let tree = d.tree.lock().unwrap();
+            tree.workspaces
+                .iter()
+                .filter_map(|m| {
+                    let t = m.trial.clone()?;
+                    let branch = tree.workspace(&t.workspace)?.branch.clone()?;
+                    Some((m.id.clone(), m.path.clone(), t, branch))
+                })
+                .collect()
+        };
+        for (main, path, t, branch) in tried {
+            if !trial::merged(&path, &t, &branch) {
+                continue;
+            }
+            match try_on_main(d, &main, false) {
+                Ok(()) => {
+                    warned.remove(&main);
+                }
+                Err(e) if warned.insert(main.clone()) => {
+                    let message = format!("{branch} is merged; main still shows its try: {e}");
+                    let chats: Vec<_> = (d.chats.lock().unwrap().values())
+                        .filter(|c| c.info.workspace.as_deref() == Some(&t.workspace))
+                        .map(|c| c.info.id.clone())
+                        .collect();
+                    for c in chats {
+                        record(
+                            d,
+                            &c,
+                            Event::Error {
+                                message: message.clone(),
+                            },
+                        );
+                    }
+                    eprintln!("faden: {message}");
+                }
+                Err(_) => {}
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_secs(5));
+    }
 }
 
 /// `DeleteWorkspace`. Uncommitted work blocks it; unmerged commits don't (the UI asks first).

@@ -91,6 +91,17 @@ pub fn undo(main: &Path, t: &Trial) -> Result<Option<String>, String> {
     restore(main, t)
 }
 
+/// Whether all `main` shows for `t` is in `t.back` now: the try holds no uncommitted edits and
+/// its commit, and `branch` while it exists, are ancestors of `t.back`.
+pub fn merged(main: &Path, t: &Trial, branch: &str) -> bool {
+    let anc = |c: &str| git(main, &["merge-base", "--is-ancestor", c, &t.back]).is_ok();
+    let tree = |c: &str| git(main, &["rev-parse", &format!("{c}^{{tree}}")]).ok();
+    let head = format!("refs/heads/{branch}");
+    tree("HEAD").is_some_and(|h| tree("HEAD~1") == Some(h))
+        && anc("HEAD~1")
+        && (git(main, &["rev-parse", "--verify", "-q", &head]).is_err() || anc(&head))
+}
+
 fn restore(main: &Path, t: &Trial) -> Result<Option<String>, String> {
     git(main, &["checkout", &t.back])?;
     let Some(sha) = &t.stash else { return Ok(None) };
@@ -178,6 +189,8 @@ mod tests {
         assert_eq!(undo(&m, &t), Err(DIRTY.into()));
         g(&m, &["checkout", "a"]);
 
+        // Not merged: the try holds uncommitted edits, and trunk lacks feat.
+        assert!(!merged(&m, &t, "feat"));
         assert_eq!(undo(&m, &t), Ok(None));
         assert_eq!(g(&m, &["symbolic-ref", "--short", "HEAD"]), "trunk");
         assert_eq!(r(&m, "a").as_deref(), Some("1"));
@@ -185,6 +198,16 @@ mod tests {
         assert_eq!(r(&m, "mine").as_deref(), Some("main untracked"));
         assert_eq!(r(&m, "c"), None);
         assert_eq!(r(&m, "new"), None);
+
+        // feat, all committed, is merged into trunk from elsewhere: the try is merged.
+        g(&wt, &["add", "-A"]);
+        g(&wt, &["commit", "-qm", "rest"]);
+        let t = try_on(&m, &wt, "w1", "feat", None).unwrap();
+        assert!(!merged(&m, &t, "feat"));
+        g(&m, &["branch", "-f", "trunk", "feat"]);
+        assert!(merged(&m, &t, "feat"));
+        assert_eq!(undo(&m, &t), Ok(None));
+        assert_eq!(r(&m, "new").as_deref(), Some("wt untracked"));
         let _ = fs::remove_dir_all(&base);
     }
 }
