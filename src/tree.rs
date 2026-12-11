@@ -203,6 +203,24 @@ impl Tree {
         }
     }
 
+    /// Drop worktree workspaces whose folder is gone; their chats move to the project's main.
+    /// Mains stay, and so does any `trial`, so undo still works.
+    pub fn prune(&mut self, chats: &mut [ChatInfo], exists: impl Fn(&Path) -> bool) {
+        let gone: Vec<String> = self
+            .workspaces
+            .iter()
+            .filter(|w| w.branch.is_some() && !exists(&w.path))
+            .map(|w| w.id.clone())
+            .collect();
+        for c in chats.iter_mut() {
+            if let Some(w) = c.workspace.as_ref().filter(|w| gone.contains(w)) {
+                let project = self.workspace(w).map(|w| w.project.clone());
+                c.workspace = project.and_then(|p| self.main_of(&p).map(|m| m.id.clone()));
+            }
+        }
+        self.workspaces.retain(|w| !gone.contains(&w.id));
+    }
+
     pub fn main_of(&self, project: &str) -> Option<&Workspace> {
         self.workspaces
             .iter()
@@ -319,6 +337,28 @@ mod tests {
         } else {
             None
         }
+    }
+
+    #[test]
+    fn prune_drops_gone_worktrees() {
+        let mut t = Tree::default();
+        let mut chats = vec![
+            chat("a", "/w/faden/src", None),
+            chat("b", "/f/ws/live", None),
+            chat("c", "/f/ws/gone", None),
+        ];
+        let git = |p: &Path| match p.to_str().unwrap() {
+            "/w/faden/src" => g("/w/faden", "/w/faden", Some("main")),
+            s => g("/w/faden", s, Some("x")),
+        };
+        t.migrate(&mut chats, git, &mut ids());
+        let main = t.main_of(&t.projects[0].id).unwrap().id.clone();
+        let live = chats[1].workspace.clone();
+        t.prune(&mut chats, |p| p != Path::new("/f/ws/gone"));
+        assert_eq!(t.workspaces.len(), 2);
+        assert_eq!(chats[0].workspace.as_deref(), Some(main.as_str()));
+        assert_eq!(chats[1].workspace, live);
+        assert_eq!(chats[2].workspace.as_deref(), Some(main.as_str()));
     }
 
     #[test]
