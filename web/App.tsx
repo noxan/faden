@@ -5,8 +5,8 @@ import { board, nextStatus, ORDER, stateOf, type Todo, todoOf, todoRows } from "
 import { group } from "./group";
 import { harnessName, switchActions, switchTargets } from "./handoff";
 import { slash, suggest, type Suggestion } from "./slash";
-import { away, onMain, sidebar, tryActions } from "./sidebar";
-import { type Ev, type Usage, PAGE, editOutbox, getVersion, isOpen, machines, open, outbox, post, restore, s, send, showSettings, subscribe } from "./store";
+import { away, CHAT_STATUSES, type ChatStatus, effectiveStatus, onMain, sidebar, tryActions } from "./sidebar";
+import { type Ev, type Machine, type PullRequestLookup, type Usage, PAGE, editOutbox, getVersion, isOpen, machines, open, outbox, post, restore, s, send, showSettings, subscribe } from "./store";
 import { versionStatus } from "./version";
 
 // Only components here, so Fast Refresh swaps edits in place and keeps their state.
@@ -16,6 +16,7 @@ import { versionStatus } from "./version";
 // bottom: read them there, or restore one and go back.
 function Nav() {
   const [archive, setArchive] = useState(false);
+  const [status, setStatus] = useState<ChatStatus | "all">("all");
   // Right-click menu: where, and its items.
   const [menu, setMenu] = useState<{
     x: number; y: number;
@@ -23,7 +24,17 @@ function Nav() {
     items: [string, () => void, string?][];
     rename: () => void;
     refreshName: () => void;
+    m: Machine; id: string;
   } | null>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const menuChat = menu?.m.list.find((c) => c.id === menu.id);
+  const canSetStatus = !!menuChat?.status && !menuChat.archived && !menuChat.watch;
+  useLayoutEffect(() => {
+    if (!menu || !menuRef.current) return;
+    const el = menuRef.current;
+    el.style.left = `${Math.max(4, Math.min(menu.x, innerWidth - el.offsetWidth - 4))}px`;
+    el.style.top = `${Math.max(4, Math.min(menu.y, innerHeight - el.offsetHeight - 4))}px`;
+  }, [menu, canSetStatus]);
   useEffect(() => {
     if (!menu) return;
     const close = () => setMenu(null);
@@ -36,6 +47,10 @@ function Nav() {
   const harness = () => localStorage.getItem("faden.harness") ?? "claude";
   return (
     <>
+      <select className="status-filter" aria-label="Filter sessions by status" value={status} onChange={(e) => setStatus(e.currentTarget.value as ChatStatus | "all")}>
+        <option value="all">All statuses</option>
+        <StatusOptions />
+      </select>
       <div id="chats">
         {archive && (
           <button className="view" onClick={() => setArchive(false)}>
@@ -43,9 +58,12 @@ function Nav() {
           </button>
         )}
         {machines.map((m) => {
-          const { projects, loose, kids } = sidebar(m.list, m.tree, archive);
-          const row = (c: any, depth: number): React.ReactNode => (
-            <Fragment key={c.id}>
+          const { projects, loose, kids } = sidebar(m.list, m.tree, archive, status);
+          const row = (c: any, depth: number): React.ReactNode => {
+            const pr = m.pullRequests[c.id];
+            const currentStatus = effectiveStatus(c);
+            const review = currentStatus === "in_review" && pr?.result === "found" ? pr : null;
+            return <Fragment key={c.id}>
               <div
                 className={`chat${isOpen(m, c.id) ? " on" : ""}${c.archived ? " archived" : ""}${c.waiting ? " waiting" : ""}`}
                 // One 18px step per level: a child's └ sits under its parent's ring, its ring under the name.
@@ -75,7 +93,7 @@ function Nav() {
                   if (!archive && m.up) {
                     e.preventDefault();
                     setMenu({
-                      x: e.clientX, y: e.clientY, title: w?.branch, items,
+                      x: e.clientX, y: e.clientY, title: w?.branch, items, m, id: c.id,
                       rename: () => {
                         const name = prompt("New name", c.name)?.trim();
                         if (name) send(m, { type: "rename", chat: c.id, name });
@@ -88,10 +106,14 @@ function Nav() {
                 {depth > 0 && <span className="branch">└</span>}
                 <Dot state={c.archived || !c.running ? "stopped" : c.waiting ? "waiting" : c.busy || c.switching ? "working" : "idle"} external={c.watch} />
                 <AgentEmoji id={c.id} />
-                <span className="label" title={`${c.name}\n${c.cwd}`}>
-                  {`${c.name || c.cwd.split("/").pop()} · ${c.harness} · ${c.id}${c.archived ? " (archived)" : c.running ? "" : " (stopped)"}${c.watch ? " (read-only)" : ""}`}
+                <span className="chat-label">
+                  <span className="label" title={`${c.name}\n${c.cwd}`}>
+                    {`${c.name || c.cwd.split("/").pop()} · ${c.harness} · ${c.id}${c.archived ? " (archived)" : c.running ? "" : " (stopped)"}${c.watch ? " (read-only)" : ""}`}
+                  </span>
+                  {review && <span className="chat-pr">{`PR #${review.number} · ${PR_STATUS[review.status]}`}</span>}
                 </span>
                 {!c.archived && m.tree.workspaces.some((x: any) => x.id === c.workspace && !x.branch) && <span className="unsafe" title="Runs in the main checkout, not a worktree">⚠</span>}
+                {currentStatus && !review && <span className="chat-status" data-status={currentStatus}>{CHAT_STATUSES[currentStatus]}</span>}
                 {c.workspace && onMain(m.tree, c.workspace) && <span className="tried" title="Tried on main: the main checkout shows this chat's worktree">on main</span>}
                 {!c.busy && !(c.running && c.switching) && (
                   <button
@@ -111,8 +133,8 @@ function Nav() {
                 )}
               </div>
               {kids(c).map((k) => row(k, depth + 1))}
-            </Fragment>
-          );
+            </Fragment>;
+          };
           // A group header with an optional ＋ (hidden in the archived view).
           const head = (cls: string, label: string, title: string, add?: [string, () => void]) => (
             <div className={cls} title={title}>
@@ -127,6 +149,7 @@ function Nav() {
           return (
             <Fragment key={m.name}>
               <div className="machine">{m.up ? m.name : `${m.name} (offline)`}</div>
+              {m.up && status !== "all" && !projects.length && !loose.length && <div className="empty-status">No matching sessions</div>}
               {projects.map(({ p, workspaces }) => (
                 <Fragment key={p.id}>
                   {head("project", p.name, p.id, [`New chat in ${p.name}`, () => send(m, { type: "new_workspace", project: p.id, name: "", harness: harness() })])}
@@ -144,7 +167,7 @@ function Nav() {
         })}
       </div>
       {menu && (
-        <div className="menu" role="menu" style={{ left: menu.x, top: menu.y }}>
+        <div className="menu" role="menu" ref={menuRef}>
           {menu.title && <div className="title">{menu.title}</div>}
           {menu.items.map(([label, run, keys], i) => (
             <button key={label} role="menuitem" autoFocus={i === 0} onClick={() => (setMenu(null), run())}>
@@ -156,6 +179,29 @@ function Nav() {
             <button role="menuitem" autoFocus={!menu.items.length} onClick={() => (setMenu(null), menu.rename())}>Rename</button>
             <button className="refresh-name" role="menuitem" aria-label="Refresh session name" title="Refresh session name" onClick={() => (setMenu(null), menu.refreshName())}>↻</button>
           </div>
+          {canSetStatus && (
+            <div role="group" aria-label="Session status" className="menu-status">
+              <span className="menu-heading">Session status</span>
+              {[[null, "Automatic"], ...Object.entries(CHAT_STATUSES)].map(([value, label]) => {
+                const checked = (menuChat.status_override ?? null) === value;
+                return (
+                  <button
+                    key={label}
+                    role="menuitemradio"
+                    aria-checked={checked}
+                    disabled={!menu.m.up}
+                    onClick={() => {
+                      send(menu.m, { type: "set_status", chat: menu.id, status: value });
+                      setMenu(null);
+                    }}
+                  >
+                    {label}
+                    {checked && <span className="menu-check" aria-hidden="true">✓</span>}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
       {!archive && archived > 0 && (
@@ -164,6 +210,53 @@ function Nav() {
         </button>
       )}
     </>
+  );
+}
+
+function StatusOptions() {
+  return Object.entries(CHAT_STATUSES).map(([value, label]) => <option key={value} value={value}>{label}</option>);
+}
+
+const PR_STATUS = {
+  open: "Open",
+  draft: "Draft",
+  review_required: "Review required",
+  changes_requested: "Changes requested",
+  approved: "Approved",
+  merged: "Merged",
+  closed: "Closed",
+};
+
+function PullRequest({ pr }: { pr?: PullRequestLookup }) {
+  if (!pr) return <span className="pr-status">Checking GitHub…</span>;
+  if (pr.result === "missing") return <span className="pr-status">No pull request for this branch</span>;
+  if (pr.result !== "found") return <span className="pr-status">GitHub lookup unavailable</span>;
+  return (
+    <span className="pr-status">
+      <a href={pr.url} target="_blank" rel="noreferrer">PR #{pr.number}</a>
+      {" · "}{PR_STATUS[pr.status]}
+    </span>
+  );
+}
+
+function SessionStatus() {
+  if (!s.current) return null;
+  const { m, id } = s.current;
+  const chat = m.list.find((c) => c.id === id);
+  const reported = chat?.status as ChatStatus | undefined;
+  if (!reported) return null;
+  const status = effectiveStatus(chat);
+  return (
+    <div className="session-status">
+      <label>
+        Session status
+        <select value={chat.status_override ?? ""} disabled={!m.up || chat.archived} onChange={(e) => send(m, { type: "set_status", chat: id, status: e.currentTarget.value || null })}>
+          <option value="">{`Automatic (${CHAT_STATUSES[reported]})`}</option>
+          <StatusOptions />
+        </select>
+      </label>
+      {status === "in_review" && !chat.archived && <PullRequest pr={m.pullRequests[id]} />}
+    </div>
   );
 }
 
@@ -968,6 +1061,7 @@ export function App() {
           <Settings />
         ) : (
           <>
+            <SessionStatus />
             <Board />
             <Log />
             <Compose />

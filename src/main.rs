@@ -4,6 +4,7 @@ mod codex;
 mod conductor;
 mod daemon;
 mod event;
+mod github;
 mod handoff;
 mod install;
 mod mcp;
@@ -15,7 +16,7 @@ mod trial;
 mod version;
 
 use clap::{Parser, Subcommand};
-use proto::Harness;
+use proto::{ChatStatus, Harness};
 use std::path::PathBuf;
 
 #[derive(Parser)]
@@ -82,6 +83,15 @@ enum Cmd {
     Detach { chat: String },
     /// Retitle a chat; a branch named after it follows.
     Rename { chat: String, name: String },
+    /// Override a chat's work status.
+    Status {
+        chat: String,
+        #[arg(required_unless_present = "automatic")]
+        status: Option<ChatStatus>,
+        /// Clear the override and follow the agent's status.
+        #[arg(long, conflicts_with = "status")]
+        automatic: bool,
+    },
     /// Show a chat's workspace (HEAD, edits, untracked files) on its repo's main checkout, to
     /// build it there; run again to refresh. `--undo` puts main back as it was.
     Try {
@@ -166,6 +176,7 @@ async fn main() {
         Cmd::Rm { chat } => client::rm(port, chat).await,
         Cmd::Detach { chat } => client::detach(port, chat).await,
         Cmd::Rename { chat, name } => client::rename(port, chat, name).await,
+        Cmd::Status { chat, status, .. } => client::set_status(port, chat, status).await,
         Cmd::Try { chat, undo } => client::try_on_main(port, chat, undo).await,
         Cmd::Send { chat, message } => match client::send(port, chat, message).await {
             Ok(true) => std::process::exit(1), // the turn failed; its error was printed

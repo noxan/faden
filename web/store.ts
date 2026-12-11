@@ -9,12 +9,17 @@ export type Ev = { type: string; [k: string]: any };
 type Chat = { first: number | null; evs: Ev[] };
 type Win = { pct: number; resets_at: number | null } | null;
 export type Usage = { harness: string; five_hour: Win; weekly: Win };
+type PullRequestStatus = "open" | "draft" | "review_required" | "changes_requested" | "approved" | "merged" | "closed";
+export type PullRequestLookup =
+  | { result: "found"; number: number; url: string; status: PullRequestStatus }
+  | { result: "missing" | "unavailable" };
 export type Machine = {
   name: string; port: string; token: string;
   ws: WebSocket | null; up: boolean; list: any[];
   usage: Usage[]; // latest rate-limit windows per harness
   version: DaemonVersion | null;
   harnessSwitches: HarnessSwitch[];
+  pullRequests: Record<string, PullRequestLookup>;
   tree: Tree; // repos' projects and workspaces, to group `list` by
   // chat id → { first: seq of evs[0], evs }; older pages load on demand
   chats: Record<string, Chat>;
@@ -25,7 +30,7 @@ const params = new URLSearchParams(location.hash.slice(1));
 const spec = params.get("d") ?? `local:${params.get("port") ?? 7777}:${params.get("token")}`;
 export const machines: Machine[] = spec.split(",").map((entry) => {
   const [name, port, token] = entry.split(":");
-  return { name, port, token, ws: null, up: false, list: [], usage: [], version: null, harnessSwitches: [], tree: { projects: [], workspaces: [] }, chats: {} };
+  return { name, port, token, ws: null, up: false, list: [], usage: [], pullRequests: {}, version: null, harnessSwitches: [], tree: { projects: [], workspaces: [] }, chats: {} };
 });
 export const PAGE = 100;
 
@@ -152,6 +157,7 @@ function onMessage(m: Machine, msg: any) {
     m.usage = msg.usage ?? [];
     m.version = msg.version ?? null;
     m.harnessSwitches = msg.harness_switches ?? [];
+    m.pullRequests = msg.pull_requests ?? {};
     m.tree = { projects: msg.projects ?? [], workspaces: msg.workspaces ?? [] };
   }
   if (msg.type === "created") {

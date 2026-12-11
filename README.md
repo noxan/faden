@@ -29,6 +29,19 @@ right-clicking it in the web sidebar, or let its agent do it. A chat alone in it
 branch along if the branch was named after it, and the other way round: `git branch -m` there is
 picked up when a turn ends.
 
+Session status: Backlog, In progress, In review, Done, or Canceled. Set an override from the
+sidebar's right-click menu, the chat's status selector, or `faden status <chat> in-review`.
+Choose Automatic or run `faden status <chat> --automatic` to follow the latest agent status again.
+The sidebar filter and PR lookup use the displayed status. In Automatic mode, Backlog moves to
+In progress when a turn starts. Claude and Codex can report their own status with the Faden MCP tool
+`set_status` (for example, `{"status":"in_review"}`). Status and overrides survive daemon restarts.
+Done and Canceled are workflow labels. Use Stop to interrupt a turn and Archive to retire a chat.
+
+GitHub pull requests: an In review session shows its branch's PR number and GitHub's review
+status. Open the chat for the PR link. Install `gh` on the daemon machine and run `gh auth login`
+as the daemon user. Faden checks GitHub when the session enters review and refreshes the result
+about every 30 seconds.
+
 Try on main: `faden try <chat>` makes the repo's main checkout show that chat's worktree exactly (its
 HEAD, uncommitted and untracked changes) so you can build it there; run it again to refresh, and
 `faden try <chat> --undo` puts main back (branch, edits and all). Main's own edits are stashed meanwhile;
@@ -58,7 +71,7 @@ network permissions, with Codex shell approval prompts disabled.
 
 Security: `~/.faden/token` is the human's key to everything (CLI, web UI, approvals); keep it out
 of shared links. Each harness gets its own token instead, good only for its chat's `spawn`,
-`notify_parent`, `rename` and `todos`, passed in a 0600 file rather than on the command line. A Codex chat
+`notify_parent`, `rename`, `set_status` and `todos`, passed in a 0600 file rather than on the command line. A Codex chat
 can only start Codex sub-agents. Claude chats are told not to read `~/.faden/token`, but that is
 a speed bump: **an unsandboxed agent running as your user can read the token and do anything you
 can, including answering its own approvals**, as can one that edits Faden's own code. Approvals

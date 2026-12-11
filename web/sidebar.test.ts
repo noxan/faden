@@ -41,6 +41,19 @@ test("every chat shows once, sub-agents under their parent", () => {
   expect(archived.projects.map((x) => [x.p.id, x.workspaces.map((w) => w.w.id)])).toEqual([["p", ["spawned"]]]);
 });
 
+test("status filters sessions independently of archiving and keeps matching descendants", () => {
+  const chats = [
+    { ...c("top", "main"), status: "in_progress" },
+    { ...c("sub", "spawned", "top"), status: "done", status_override: "in_review" },
+    { ...c("closed", "spawned", "sub", true), status: "in_review" },
+    { ...c("finished"), status: "done" },
+  ];
+  expect(flat(sidebar(chats, tree, false, "in_review"))).toEqual(["sub"]);
+  expect(flat(sidebar(chats, tree, true, "in_review"))).toEqual(["closed"]);
+  expect(flat(sidebar(chats, tree, false, "done"))).toEqual(["finished"]);
+  expect(sidebar(chats, tree, false, "canceled").projects).toEqual([]);
+});
+
 test("try on main: worktrees try; the tried one and main undo", () => {
   const t = (trial?: object) => ({
     projects: [{ id: "p", name: "faden" }],

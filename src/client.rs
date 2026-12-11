@@ -2,7 +2,7 @@
 
 use crate::daemon::{PROTOCOL, random_hex, token_path};
 use crate::event::{Event, TodoOp};
-use crate::proto::{ClientMsg, Harness, ServerMsg};
+use crate::proto::{ChatStatus, ClientMsg, Harness, ServerMsg};
 use anyhow::{Context, bail};
 use futures_util::{SinkExt, StreamExt};
 use std::fmt::Display;
@@ -149,6 +149,18 @@ pub async fn rename(port: u16, chat: String, name: String) -> anyhow::Result<()>
     match conn.recv().await? {
         ServerMsg::Error { message } => bail!(message),
         _ => Ok(()),
+    }
+}
+
+pub async fn set_status(port: u16, chat: String, status: Option<ChatStatus>) -> anyhow::Result<()> {
+    let mut conn = Conn::open(port, false).await?;
+    conn.send(ClientMsg::SetStatus { chat, status }).await?;
+    loop {
+        match conn.recv().await? {
+            ServerMsg::StatusSet { .. } => return Ok(()),
+            ServerMsg::Chats { .. } => continue,
+            other => bail!("unexpected reply: {other:?}"),
+        }
     }
 }
 

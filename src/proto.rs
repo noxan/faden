@@ -1,9 +1,11 @@
 //! The client ⇄ daemon API: JSON text frames over one WebSocket.
 
 use crate::event::{Event, SlashCommand, Todo, TodoOp, Usage};
+use crate::github::PullRequestLookup;
 use crate::tree::Tree;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, clap::ValueEnum)]
@@ -29,6 +31,15 @@ pub const HARNESS_SWITCHES: [HarnessSwitch; 2] = [
         to: Harness::Claude,
     },
 ];
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatStatus {
+    Backlog,
+    InProgress,
+    InReview,
+    Done,
+    Canceled,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatInfo {
@@ -53,6 +64,12 @@ pub struct ChatInfo {
     pub workspace: Option<String>,
     /// The chat that spawned this one; `None` for a top-level chat.
     pub parent: Option<String>,
+    /// Work status reported by the agent or inferred when work starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<ChatStatus>,
+    /// A human's choice takes precedence until they clear it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_override: Option<ChatStatus>,
     /// False once the harness process has exited.
     pub running: bool,
     /// A turn is running (between its User event and TurnCompleted).
@@ -82,6 +99,12 @@ pub struct ChatInfo {
     /// The latest `Commands` event.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commands: Vec<SlashCommand>,
+}
+
+impl ChatInfo {
+    pub fn effective_status(&self) -> Option<ChatStatus> {
+        self.status_override.or(self.status)
+    }
 }
 
 /// One human message waiting for its turn.
@@ -212,6 +235,11 @@ pub enum ClientMsg {
     RefreshName {
         chat: String,
     },
+    /// Override the chat's work status, or follow the agent again with null.
+    SetStatus {
+        chat: String,
+        status: Option<ChatStatus>,
+    },
     /// A worktree workspace: show its exact state on its project's main checkout (again, to
     /// refresh). The project's main workspace: put main back as it was.
     Try {
@@ -307,8 +335,14 @@ pub enum ServerMsg {
     Created {
         chat: ChatInfo,
     },
+    StatusSet {
+        chat: String,
+    },
     Chats {
         chats: Vec<ChatInfo>,
+        /// GitHub lookups for sessions in review, by chat id.
+        #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+        pull_requests: HashMap<String, PullRequestLookup>,
         /// Repos, projects and workspaces, for grouping the chats.
         #[serde(flatten, default)]
         tree: Tree,

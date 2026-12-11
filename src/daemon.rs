@@ -2,8 +2,10 @@
 //! WebSocket on 127.0.0.1; a browser closing or a CLI exiting never touches a running agent.
 
 use crate::event::{Event, Todo, TodoOp, Usage};
+use crate::github::{self, PullRequestLookup};
 use crate::proto::{
-    ChatInfo, ClientMsg, HARNESS_SWITCHES, Harness, ServerMsg, Turn, Upload, sub_agent_line,
+    ChatInfo, ChatStatus, ClientMsg, HARNESS_SWITCHES, Harness, ServerMsg, Turn, Upload,
+    sub_agent_line,
 };
 use crate::tree::{Tree, Workspace, git, git_of};
 use crate::trial;
@@ -16,6 +18,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::{get, post};
 use base64::Engine;
+use futures_util::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -23,7 +26,7 @@ use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 pub const PORT: u16 = 7777;
@@ -144,6 +147,8 @@ pub struct Daemon {
     changed: broadcast::Sender<()>,
     /// Latest account usage per harness.
     usage: Arc<Mutex<Vec<Usage>>>,
+    /// Latest GitHub lookup by worktree path. Never saved to disk.
+    pull_requests: Arc<Mutex<HashMap<PathBuf, (Instant, PullRequestLookup)>>>,
 }
 
 /// `~/.faden/settings.json`; every field optional.
@@ -202,6 +207,7 @@ pub async fn serve(port: u16, replace: bool, detached: bool) -> anyhow::Result<(
         port,
         changed: broadcast::channel(16).0,
         usage: Default::default(),
+        pull_requests: Default::default(),
     };
     let app = Router::new()
         .route("/", get(upgrade))
@@ -234,6 +240,7 @@ pub async fn serve(port: u16, replace: bool, detached: bool) -> anyhow::Result<(
         let d = daemon.clone();
         move || untry_merged(&d)
     });
+    tokio::spawn(refresh_pull_requests(daemon.clone()));
     eprintln!("faden: listening on ws://127.0.0.1:{port}");
     axum::serve(listener, app).await?;
     Ok(())
@@ -565,6 +572,10 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
             Some(set_name(d, &chat, &name).map_or_else(error, |_| list(d)))
         }
         ClientMsg::RefreshName { chat } => refresh_name(d, &chat, out).err().map(error),
+        ClientMsg::SetStatus { chat, status } => Some(
+            set_status(d, &chat, StatusUpdate::Override(status))
+                .map_or_else(error, |_| ServerMsg::StatusSet { chat }),
+        ),
         ClientMsg::Try { workspace } => {
             Some(try_on_main(d, &workspace, false).map_or_else(error, |_| list(d)))
         }
@@ -728,6 +739,8 @@ fn create(
         cwd,
         workspace,
         parent,
+        status: None,
+        status_override: None,
         running: true,
         busy: false,
         waiting: false,
@@ -837,6 +850,13 @@ fn start(d: &Daemon, mut info: ChatInfo, mode: Start) -> Result<ChatInfo, String
         log.iter().for_each(|e| append(&events, e));
         log
     });
+    if !info.watch && info.status.is_none() {
+        info.status = Some(if log.iter().any(|e| matches!(e, Event::User { .. })) {
+            ChatStatus::InProgress
+        } else {
+            ChatStatus::Backlog
+        });
+    }
     // Nobody waits for these answers anymore; the resumed agent asks again if it needs to.
     for request in unresolved(&log) {
         let lost = [
@@ -1937,6 +1957,10 @@ fn record(d: &Daemon, chat: &str, event: Event) {
             // ponytail: a crash between the two writes sends it twice, rather than never.
             if matches!(event, Event::User { .. }) {
                 c.gate.taken = None;
+                if c.info.status == Some(ChatStatus::Backlog) {
+                    c.info.status = Some(ChatStatus::InProgress);
+                    save_list = true;
+                }
             }
             if let Event::User { id, .. } = &event
                 && let Some(i) = c.queue.turns.iter().position(|t| t.id == *id)
@@ -2341,17 +2365,29 @@ fn save_queue(path: &Path, queue: &Queue) {
 
 /// Write then rename, so a crash mid-write never leaves a truncated file.
 fn write_atomic(path: &Path, text: &str) {
-    let tmp = path.with_extension("tmp");
-    if let Err(e) = std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, path)) {
-        eprintln!("faden: cannot save {}: {e}", path.display());
+    if let Err(e) = replace_file(path, text) {
+        eprintln!("faden: {e:#}");
     }
+}
+
+fn replace_file(path: &Path, text: &str) -> anyhow::Result<()> {
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, text)
+        .and_then(|_| std::fs::rename(tmp, path))
+        .with_context(|| format!("cannot save {}", path.display()))
 }
 
 /// Write the chat list, so the next daemon can bring every chat back.
 fn save(port: u16, chats: &HashMap<String, Chat>) {
+    if let Err(e) = persist_chats(port, chats) {
+        eprintln!("faden: {e:#}");
+    }
+}
+
+fn persist_chats(port: u16, chats: &HashMap<String, Chat>) -> anyhow::Result<()> {
     let infos: Vec<&ChatInfo> = chats.values().map(|c| &c.info).collect();
     let json = serde_json::to_string_pretty(&infos).expect("serialize chats");
-    write_atomic(&state_dir(port).join("chats.json"), &json);
+    replace_file(&state_dir(port).join("chats.json"), &json)
 }
 
 /// A saved chat as the new daemon starts it: nothing running from before the restart.
@@ -2517,8 +2553,64 @@ async fn discover(d: Daemon) {
     }
 }
 
+fn review_directory<'a>(chat: &'a ChatInfo, tree: &'a Tree) -> Option<&'a Path> {
+    if chat.archived || chat.effective_status() != Some(ChatStatus::InReview) {
+        return None;
+    }
+    Some(
+        match chat.workspace.as_deref().and_then(|id| tree.workspace(id)) {
+            Some(w) => &w.path,
+            None => &chat.cwd,
+        },
+    )
+}
+
+async fn refresh_pull_requests(d: Daemon) {
+    loop {
+        let paths: HashSet<_> = {
+            let tree = d.tree.lock().unwrap();
+            d.chats
+                .lock()
+                .unwrap()
+                .values()
+                .filter_map(|c| review_directory(&c.info, &tree).map(Path::to_path_buf))
+                .collect()
+        };
+        let due: Vec<_> = {
+            let mut cache = d.pull_requests.lock().unwrap();
+            cache.retain(|dir, _| paths.contains(dir));
+            paths
+                .into_iter()
+                .filter(|dir| {
+                    cache
+                        .get(dir)
+                        .is_none_or(|(at, _)| at.elapsed() >= Duration::from_secs(30))
+                })
+                .collect()
+        };
+        let lookups = stream::iter(due)
+            .map(|dir| async {
+                let result = github::pull_request(&dir).await;
+                (dir, result)
+            })
+            .buffer_unordered(4);
+        let mut lookups = std::pin::pin!(lookups);
+        while let Some((dir, result)) = lookups.next().await {
+            let mut cache = d.pull_requests.lock().unwrap();
+            let changed = cache
+                .get(&dir)
+                .is_none_or(|(_, previous)| *previous != result);
+            cache.insert(dir, (Instant::now(), result));
+            if changed {
+                let _ = d.changed.send(());
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
+}
+
 fn list(d: &Daemon) -> ServerMsg {
-    let chats = d
+    let chats: Vec<_> = d
         .chats
         .lock()
         .unwrap()
@@ -2527,12 +2619,21 @@ fn list(d: &Daemon) -> ServerMsg {
         .collect();
     let tree = d.tree.lock().unwrap().clone();
     let usage = d.usage.lock().unwrap().clone();
+    let cache = d.pull_requests.lock().unwrap();
+    let pull_requests = chats
+        .iter()
+        .filter_map(|c| {
+            let (_, result) = cache.get(review_directory(c, &tree)?)?;
+            Some((c.id.clone(), result.clone()))
+        })
+        .collect();
     ServerMsg::Chats {
         chats,
         tree,
         usage,
         harness_switches: HARNESS_SWITCHES.to_vec(),
         version: Some(crate::version::current()),
+        pull_requests,
     }
 }
 
@@ -2763,6 +2864,39 @@ fn set_name_if_current(
     Ok(format!("renamed to {name}"))
 }
 
+#[derive(Clone, Copy)]
+pub enum StatusUpdate {
+    Agent(ChatStatus),
+    Override(Option<ChatStatus>),
+}
+
+pub fn set_status(d: &Daemon, chat: &str, update: StatusUpdate) -> Result<bool, String> {
+    let mut chats = d.chats.lock().unwrap();
+    let c = chats.get_mut(chat).ok_or(format!("no chat {chat}"))?;
+    if c.info.archived || c.info.watch {
+        return Err(format!("chat {chat} is read-only"));
+    }
+    let (field, next) = match update {
+        StatusUpdate::Agent(status) => (&mut c.info.status, Some(status)),
+        StatusUpdate::Override(status) => (&mut c.info.status_override, status),
+    };
+    let previous = std::mem::replace(field, next);
+    let overridden = c.info.status_override.is_some();
+    if previous == next {
+        return Ok(overridden);
+    }
+    if let Err(e) = persist_chats(d.port, &chats) {
+        let info = &mut chats.get_mut(chat).unwrap().info;
+        match update {
+            StatusUpdate::Agent(_) => info.status = previous,
+            StatusUpdate::Override(_) => info.status_override = previous,
+        }
+        return Err(format!("{e:#}"));
+    }
+    let _ = d.changed.send(());
+    Ok(overridden)
+}
+
 /// Is `chat` the only unarchived chat in workspace `ws`?
 fn alone(chats: &HashMap<String, Chat>, chat: &str, ws: Option<&str>) -> bool {
     !chats
@@ -2967,6 +3101,8 @@ mod tests {
             cwd: "/".into(),
             workspace: None,
             parent: parent.map(Into::into),
+            status: None,
+            status_override: None,
             running,
             busy: false,
             waiting: false,
@@ -3024,6 +3160,7 @@ mod tests {
             port: 0,
             changed: broadcast::channel(1).0,
             usage: Default::default(),
+            pull_requests: Default::default(),
         };
         for mut i in [info("root", None, true), info("kid", Some("root"), true)] {
             i.workspace = Some(i.id.clone());
@@ -3123,6 +3260,7 @@ mod tests {
             port: 0,
             changed: broadcast::channel(1).0,
             usage: Default::default(),
+            pull_requests: Default::default(),
         };
         let mut mirror = info("w", None, true);
         mirror.watch = true;
@@ -3170,6 +3308,7 @@ mod tests {
             port,
             changed: broadcast::channel(8).0,
             usage: Default::default(),
+            pull_requests: Default::default(),
         };
         let mut original = info("switch", None, true);
         original.cwd = dir.join("absent"); // the incoming runner fails without opening either CLI
@@ -3260,6 +3399,7 @@ mod tests {
             port: 0,
             changed: broadcast::channel(1).0,
             usage: Default::default(),
+            pull_requests: Default::default(),
         };
         d.tree.lock().unwrap().workspaces = vec![Workspace {
             id: "w".into(),
@@ -3379,6 +3519,7 @@ mod tests {
             port: 0,
             changed: broadcast::channel(1).0,
             usage: Default::default(),
+            pull_requests: Default::default(),
         };
         d.tree.lock().unwrap().workspaces = vec![ws("main", None, &m), ws("w", Some("feat"), &wt)];
         assert!(delete_workspace(&d, "main").is_err());
@@ -3406,6 +3547,7 @@ mod tests {
             port: 0,
             changed: broadcast::channel(1).0,
             usage: Default::default(),
+            pull_requests: Default::default(),
         };
         let mut mirror = info("c", None, true);
         (mirror.watch, mirror.conductor) = (true, true);
@@ -3444,10 +3586,14 @@ mod tests {
             port: 0,
             changed: broadcast::channel(1).0,
             usage: Default::default(),
+            pull_requests: Default::default(),
         };
         let wake: Arc<tokio::sync::Notify> = Default::default();
         let chat = Chat {
-            info: info("q", None, true),
+            info: ChatInfo {
+                status: Some(ChatStatus::Backlog),
+                ..info("q", None, true)
+            },
             name_request: None,
             log: vec![],
             live: broadcast::channel(8).0,
@@ -3473,6 +3619,10 @@ mod tests {
         };
         enqueue(&d, "q", turn("m1", "one")).unwrap();
         enqueue(&d, "q", turn("m2", "two")).unwrap();
+        assert_eq!(
+            d.chats.lock().unwrap()["q"].info.status,
+            Some(ChatStatus::Backlog)
+        );
         hold(&d, "q", "m1").unwrap();
         assert!(tokio::time::timeout(soon, inbox.recv()).await.is_err()); // m1 held, m2 waits behind it
         edit(&d, "q", "m1", Some("uno".into())).unwrap();
@@ -3487,6 +3637,10 @@ mod tests {
                 from: None,
                 attention: false,
             },
+        );
+        assert_eq!(
+            d.chats.lock().unwrap()["q"].info.status,
+            Some(ChatStatus::InProgress)
         );
         unqueue(&d, "q", "m2").unwrap();
         assert!(tokio::time::timeout(soon, inbox.recv()).await.is_err()); // nothing left
@@ -3503,6 +3657,7 @@ mod tests {
             port: 0,
             changed: broadcast::channel(1).0,
             usage: Default::default(),
+            pull_requests: Default::default(),
         };
         let (live, mut events) = broadcast::channel(8);
         let chat = Chat {
@@ -3547,6 +3702,7 @@ mod tests {
             port: 0,
             changed: broadcast::channel(1).0,
             usage: Default::default(),
+            pull_requests: Default::default(),
         };
         let chat = Chat {
             info: info("t", None, true),
@@ -3594,14 +3750,80 @@ mod tests {
         assert!(edit_todo(&d, "t", &add("x")).is_err());
     }
 
+    #[tokio::test]
+    async fn agent_status_tool_uses_its_own_chat_token() {
+        let d = Daemon {
+            chats: Default::default(),
+            tree: Default::default(),
+            token: Default::default(),
+            settings: Default::default(),
+            port: 0,
+            changed: broadcast::channel(1).0,
+            usage: Default::default(),
+            pull_requests: Default::default(),
+        };
+        for id in ["one", "two"] {
+            let chat = Chat {
+                info: ChatInfo {
+                    status: Some(ChatStatus::InReview),
+                    status_override: Some(ChatStatus::Done),
+                    ..info(id, None, true)
+                },
+                name_request: None,
+                log: vec![],
+                live: broadcast::channel(1).0,
+                wake: Default::default(),
+                gate: Gate::default(),
+                queue: Queue::default(),
+                approvals: HashMap::new(),
+                token: format!("{id}-token"),
+            };
+            d.chats.lock().unwrap().insert(id.into(), chat);
+        }
+        let call = |chat: &str, status: &str| {
+            crate::mcp::handle(
+                State(d.clone()),
+                axum::extract::Path(chat.into()),
+                Query(serde_json::from_value(serde_json::json!({"token": "one-token"})).unwrap()),
+                axum::Json(serde_json::json!({
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {"name": "set_status", "arguments": {"status": status}},
+                })),
+            )
+        };
+        assert_eq!(call("two", "done").await.status(), StatusCode::UNAUTHORIZED);
+        for (status, is_error) in [("in_review", false), ("review", true)] {
+            let body = axum::body::to_bytes(call("one", status).await.into_body(), 4096)
+                .await
+                .unwrap();
+            let result: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(result["result"]["isError"], is_error);
+            if !is_error {
+                assert_eq!(
+                    result["result"]["content"][0]["text"],
+                    "session status saved; a human override is active"
+                );
+            }
+        }
+    }
+
     #[test]
     fn every_saved_chat_is_revived() {
         // Never got a message (no session, no log): starts fresh, not dropped.
         let mut fresh = info("f", None, false);
         fresh.busy = true;
         fresh.waiting = true;
-        let f = revive(fresh);
+        fresh.status = Some(ChatStatus::InReview);
+        fresh.status_override = Some(ChatStatus::Backlog);
+        let saved = serde_json::to_string(&fresh).unwrap();
+        let mut f = revive(serde_json::from_str(&saved).unwrap());
         assert!(f.running && !f.busy && !f.waiting);
+        assert_eq!(f.effective_status(), Some(ChatStatus::Backlog));
+        assert!(review_directory(&f, &Tree::default()).is_none());
+        f.status_override = None;
+        assert_eq!(f.effective_status(), Some(ChatStatus::InReview));
+        assert!(review_directory(&f, &Tree::default()).is_some());
         let mut old = info("a", None, true);
         old.archived = true;
         assert!(!revive(old).running);
