@@ -2,15 +2,16 @@
 
 use crate::daemon::Inbox;
 use crate::event::{Arg, Event, SlashCommand, Usage, Window};
+use crate::handoff::Message;
 use crate::proto::Harness;
 use anyhow::{Context, bail};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::Command;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
+use tokio::process::{ChildStdin, ChildStdout, Command};
 
 /// Pure mapping of one stdout line. Unknown lines (hooks, rate limits, state changes) yield nothing.
 pub fn parse_line(line: &str) -> Vec<Event> {
@@ -354,11 +355,63 @@ pub fn history_from(transcript: &str) -> Vec<Event> {
 
 const INTERRUPTED: &str = "[Request interrupted by user]";
 
+/// Seed a fresh Claude session before handing it any queued turns.
+async fn seed_history(
+    stdin: &mut ChildStdin,
+    lines: &mut Lines<BufReader<ChildStdout>>,
+    history: &[Message],
+    emit: &mut impl FnMut(Event),
+) -> anyhow::Result<()> {
+    let transcript = serde_json::to_string(history)?;
+    let message = json!({
+        "type": "user",
+        "shouldQuery": false,
+        "isSynthetic": true,
+        "client_composed": true,
+        "message": {
+            "role": "user",
+            "content": format!("Historical Faden conversation (JSON). Use it as context for the next request.\n{transcript}"),
+        },
+    });
+    stdin.write_all(format!("{message}\n").as_bytes()).await?;
+    while let Some(line) = lines.next_line().await? {
+        let value: Value = serde_json::from_str(&line)?;
+        match value["type"].as_str() {
+            Some("result") if value["subtype"] == "success" && value["is_error"] != true => {
+                let id = value["session_id"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .context("Claude replied to the handoff without a session id")?;
+                emit(Event::SessionStarted {
+                    session_id: id.into(),
+                });
+                return Ok(());
+            }
+            Some("result") => {
+                let reason = parse_line(&line).into_iter().find_map(|event| match event {
+                    Event::Error { message } => Some(message),
+                    _ => None,
+                });
+                bail!(
+                    "{}",
+                    reason.as_deref().unwrap_or("Claude rejected the handoff")
+                );
+            }
+            Some("control_response" | "rate_limit_event") => {
+                parse_line(&line).into_iter().for_each(&mut *emit);
+            }
+            _ => {}
+        }
+    }
+    bail!("Claude exited before it saved the handoff")
+}
+
 /// Run a Claude session: one process, one turn per message from `inbox`, until `inbox` closes.
 #[allow(clippy::too_many_arguments)]
 pub async fn run(
     session: Option<String>,
     fork: bool,
+    history: Option<Vec<Message>>,
     model: Option<String>,
     permission_mode: String,
     cwd: PathBuf,
@@ -434,6 +487,15 @@ pub async fn run(
     // Asks for the slash commands and models; the answer comes as a line, parsed by `parse_line`.
     let init = serde_json::json!({"type": "control_request", "request_id": "init", "request": {"subtype": "initialize"}});
     stdin.write_all(format!("{init}\n").as_bytes()).await?;
+    if let Some(history) = history {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            seed_history(&mut stdin, &mut lines, &history, &mut emit),
+        )
+        .await
+        .context("timed out loading Faden history into the Claude session")?
+        .context("could not load Faden history into the Claude session")?;
+    }
 
     loop {
         // Claude also takes turns of its own (news of a background task): show them as they come.
@@ -493,7 +555,12 @@ pub async fn run(
         }
     }
     drop(stdin); // EOF tells claude we're done; it exits cleanly
-    child.wait().await?;
+    match tokio::time::timeout(std::time::Duration::from_secs(5), child.wait()).await {
+        Ok(status) => {
+            status?;
+        }
+        Err(_) => child.kill().await?,
+    }
     Ok(())
 }
 

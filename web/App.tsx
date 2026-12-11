@@ -3,6 +3,7 @@ import { marked } from "marked";
 import DOMPurify from "dompurify";
 import { board, nextStatus, stateOf, type Todo, todoRows } from "./board";
 import { group } from "./group";
+import { harnessName, switchActions, switchTargets } from "./handoff";
 import { slash, suggest, type Suggestion } from "./slash";
 import { away, onMain, sidebar, tryActions } from "./sidebar";
 import { type Ev, type Usage, PAGE, editOutbox, getVersion, isOpen, machines, open, outbox, post, restore, s, send, showSettings, subscribe } from "./store";
@@ -48,6 +49,12 @@ function Nav() {
                 onContextMenu={(e) => {
                   const w = m.tree.workspaces.find((x: any) => x.id === c.workspace);
                   const items: [string, () => void, string?][] = (w ? tryActions(m.tree, w) : []).map((t, i) => [t.label, () => send(m, { type: "try", workspace: t.id }), i || !w.branch ? undefined : "⌘B"]);
+                  for (const { to, label } of switchActions(m.harnessSwitches, c)) {
+                    items.push([label, () => {
+                      if (!isOpen(m, c.id)) open(m, c.id);
+                      send(m, { type: "switch_harness", chat: c.id, harness: to });
+                    }]);
+                  }
                   if (c.parent && !c.watch) items.push(["Make top-level", () => send(m, { type: "detach", chat: c.id })]);
                   if (w?.branch) items.push(["Delete worktree", () => {
                     const q = `Delete ${w.name}'s worktree and branch? Its chats are archived; unmerged commits are lost. Uncommitted changes block this.`;
@@ -61,13 +68,13 @@ function Nav() {
                 }}
               >
                 {depth > 0 && <span className="branch">└</span>}
-                <Dot state={c.archived || !c.running ? "stopped" : c.waiting ? "waiting" : c.busy ? "working" : "idle"} external={c.watch} />
+                <Dot state={c.archived || !c.running ? "stopped" : c.waiting ? "waiting" : c.busy || c.switching ? "working" : "idle"} external={c.watch} />
                 <AgentEmoji id={c.id} />
                 <span className="label" title={`${c.name}\n${c.cwd}`}>
                   {`${c.name || c.cwd.split("/").pop()} · ${c.harness} · ${c.id}${c.archived ? " (archived)" : c.running ? "" : " (stopped)"}${c.watch ? " (read-only)" : ""}`}
                 </span>
                 {c.workspace && onMain(m.tree, c.workspace) && <span className="tried" title="Tried on main: the main checkout shows this chat's worktree">on main</span>}
-                {!c.busy && (
+                {!c.busy && !(c.running && c.switching) && (
                   <button
                     className="rm"
                     disabled={!m.up}
@@ -315,6 +322,7 @@ const Event = memo(function Event({ e, allowed, offline }: { e: Ev; allowed?: bo
         </div>
       );
     case "agent_note": return <Report e={e} />;
+    case "harness_changed": return <div className="report">{`Switched from ${harnessName(e.from)} to ${harnessName(e.to)}`}</div>;
     case "error": return <div className="error">{e.message}</div>;
     case "turn_completed": return <div className="end" />;
     case "stopped": return <div className="error">{`stopped${e.error ? ": " + e.error : ""}`}</div>;
@@ -718,7 +726,20 @@ function Compose() {
     setFiles([]);
   };
   // An archived chat takes no messages: say so, and offer the way back instead of a dead box.
-  const info = s.current && s.current.m.list.find((c) => c.id === s.current!.id);
+  const current = s.current;
+  const info = current?.m.list.find((c) => c.id === current.id);
+  const targets = current && info ? switchTargets(current.m.harnessSwitches, info.harness) : [];
+  const switchAgent = (harness: string) => {
+    if (current) send(current.m, { type: "switch_harness", chat: current.id, harness });
+  };
+  const agentSelect = info && !info.switching && targets.length > 0 && (
+    <label className="agent-select">
+      Agent
+      <select value={info.harness} disabled={!current?.m.up || info.busy || info.waiting} onChange={(e) => switchAgent(e.currentTarget.value)}>
+        {[info.harness, ...targets].map((harness) => <option key={harness} value={harness}>{harnessName(harness)}</option>)}
+      </select>
+    </label>
+  );
   const rows = pick.closed ? [] : suggest(text, info?.commands);
   const at = Math.min(pick.i, rows.length - 1);
   const complete = (r: Suggestion) => setText(r.draft + " ");
@@ -778,6 +799,24 @@ function Compose() {
             onClick={() => confirm(`End ${info.harness} in its terminal and continue this session here?`) && send(m, { type: "take_over", chat: id, force: true })}
           >
             Take over now
+          </button>
+        )}
+      </div>
+    );
+  }
+  if (info?.switching || (info && !info.running)) {
+    const status = info.running
+      ? `Continuing in ${harnessName(info.switching)}…`
+      : info.switching
+        ? `Couldn’t continue in ${harnessName(info.switching)}.`
+        : `${harnessName(info.harness)} has stopped.`;
+    return (
+      <div className="banner">
+        <span role="status">{status}</span>
+        {agentSelect}
+        {info.switching && !info.running && (
+          <button type="button" disabled={!current?.m.up} onClick={() => switchAgent(info.switching)}>
+            {`Retry ${harnessName(info.switching)}`}
           </button>
         )}
       </div>
@@ -851,6 +890,7 @@ function Compose() {
             ■
           </button>
         )}
+        {agentSelect}
       </form>
     </>
   );

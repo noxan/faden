@@ -127,6 +127,10 @@ pub enum Event {
     SessionStarted {
         session_id: String,
     },
+    HarnessChanged {
+        from: Harness,
+        to: Harness,
+    },
     /// The slash commands the harness runs itself.
     Commands {
         commands: Vec<SlashCommand>,

@@ -13,6 +13,23 @@ pub enum Harness {
     Codex,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct HarnessSwitch {
+    pub from: Harness,
+    pub to: Harness,
+}
+
+pub const HARNESS_SWITCHES: [HarnessSwitch; 2] = [
+    HarnessSwitch {
+        from: Harness::Claude,
+        to: Harness::Codex,
+    },
+    HarnessSwitch {
+        from: Harness::Codex,
+        to: Harness::Claude,
+    },
+];
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatInfo {
     pub id: String,
@@ -20,6 +37,9 @@ pub struct ChatInfo {
     #[serde(default)]
     pub name: String,
     pub harness: Harness,
+    /// Target of an in-progress switch, kept until the new session has its history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switching: Option<Harness>,
     /// The harness's own session/thread id; known once the harness reports it.
     pub session: Option<String>,
     /// Source session for a fork until the harness reports its new session id.
@@ -242,6 +262,11 @@ pub enum ClientMsg {
         #[serde(default)]
         reveal: bool,
     },
+    /// Continue a managed chat in a different harness using its Faden history.
+    SwitchHarness {
+        chat: String,
+        harness: Harness,
+    },
     /// A human edits the chat's todo list; the agent gets a note with its next message.
     EditTodo {
         chat: String,
@@ -286,6 +311,8 @@ pub enum ServerMsg {
         /// Latest rate-limit usage per harness.
         #[serde(default)]
         usage: Vec<Usage>,
+        #[serde(default)]
+        harness_switches: Vec<HarnessSwitch>,
         #[serde(default)]
         version: Option<DaemonVersion>,
     },
