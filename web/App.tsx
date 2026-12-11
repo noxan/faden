@@ -186,7 +186,7 @@ function Nav() {
               {m.up && status !== "all" && !projects.length && !loose.length && <div className="empty-status">No matching sessions</div>}
               {projects.map(({ p, workspaces }) => (
                 <Fragment key={p.id}>
-                  {head("project", p.name, p.id, `project:${m.name}:${p.id}`, [`New chat in ${p.name}`, () => send(m, { type: "new_workspace", project: p.id, name: "", harness: harness() })], m.tree.repos?.find((r: any) => p.repos.includes(r.id))?.github)}
+                  {head("project", p.name, p.id, `project:${m.name}:${p.id}`, [`New chat in ${p.name}`, () => send(m, { type: "new_workspace", project: p.id, name: "", harness: harness() })], githubOf(m, p))}
                   {!folded.includes(`project:${m.name}:${p.id}`) && workspaces.map(({ w, roots }) => (
                     <Fragment key={w.id}>
                       {roots.map((c) => row(c, 0))}
@@ -806,6 +806,10 @@ setPageFont(localStorage.getItem("faden.font") ?? "");
 const setEmojis = (on: boolean) => document.body.classList.toggle("no-emoji", !on);
 setEmojis(localStorage.getItem("faden.emoji") === "on");
 
+// The project's GitHub page: the user's override, else its repo's origin.
+const githubOf = (m: Machine, p: any): string | undefined => p.github ?? originOf(m, p);
+const originOf = (m: Machine, p: any): string | undefined => m.tree.repos?.find((r: any) => p.repos.includes(r.id))?.github;
+
 function Settings() {
   const [machine, setMachine] = useState(0);
   const [font, setFont] = useState(localStorage.getItem("faden.font") ?? "");
@@ -853,6 +857,23 @@ function Settings() {
         <input placeholder="~/workspace/project" required value={path} onChange={(e) => setPath(e.target.value)} />
         <button disabled={!machines[machine].up}>Add project</button>
       </form>
+      <h3>Projects</h3>
+      {machines.map((m) =>
+        m.tree.projects.map((p) => (
+          <label className="usage" key={m.name + p.id}>
+            {machines.length > 1 && `${m.name}: `}{p.name}{" "}
+            <input
+              key={p.github ?? ""}
+              type="url"
+              placeholder={originOf(m, p) ?? "GitHub link"}
+              defaultValue={p.github ?? ""}
+              disabled={!m.up}
+              onBlur={(e) => e.target.value.trim() !== (p.github ?? "") && send(m, { type: "set_github", project: p.id, url: e.target.value.trim() || null })}
+              onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+            />
+          </label>
+        )),
+      )}
       <h3>Machines</h3>
       {machines.map((m) => (
         <div className="usage" key={m.name}>
