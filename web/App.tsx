@@ -296,7 +296,7 @@ function AgentEmoji({ id }: { id: string }) {
 // Points right when folded, turns down when open. Centred on cap height (~0.36em), not x-height, so it lines up with uppercase machine names too.
 function Chevron({ open }: { open: boolean }) {
   return (
-    <svg className="chevron" viewBox="0 0 16 16" width="0.8em" height="0.8em" style={{ verticalAlign: "-0.05em", transform: open ? "rotate(90deg)" : "none", transition: "transform 0.15s ease" }} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg className="chevron" viewBox="0 0 16 16" width="0.8em" height="0.8em" style={{ verticalAlign: "-0.05em", transform: open ? "rotate(90deg)" : "none" }} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M6 3.5 10.5 8 6 12.5" />
     </svg>
   );
