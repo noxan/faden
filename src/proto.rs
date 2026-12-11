@@ -1,6 +1,6 @@
 //! The client ⇄ daemon API: JSON text frames over one WebSocket.
 
-use crate::event::{Event, Todo, TodoOp, Usage};
+use crate::event::{Event, SlashCommand, Todo, TodoOp, Usage};
 use crate::tree::Tree;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -53,6 +53,9 @@ pub struct ChatInfo {
     /// The latest `Todos` event, here so clients need not load the log back to it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub todos: Vec<Todo>,
+    /// The latest `Commands` event.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<SlashCommand>,
 }
 
 /// One human message waiting for its turn.

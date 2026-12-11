@@ -1,7 +1,7 @@
 //! Claude Code adapter: one line of `claude -p --output-format stream-json --verbose` in, events out.
 
 use crate::daemon::Inbox;
-use crate::event::{Event, Usage, Window};
+use crate::event::{Arg, Event, SlashCommand, Usage, Window};
 use crate::proto::Harness;
 use anyhow::{Context, bail};
 use serde_json::Value;
@@ -32,6 +32,42 @@ pub fn parse_line(line: &str) -> Vec<Event> {
         (Some("system"), Some("init")) => vec![Event::SessionStarted {
             session_id: str_of(&v["session_id"]),
         }],
+        // The answer to our `initialize` request, outside any turn.
+        (Some("control_response"), _) if v["response"]["request_id"] == "init" => {
+            let r = &v["response"]["response"];
+            let list = |k: &str| r[k].as_array().cloned().unwrap_or_default();
+            let models: Vec<Arg> = list("models")
+                .iter()
+                .map(|m| Arg {
+                    value: str_of(&m["value"]),
+                    description: format!(
+                        "{} · {}",
+                        str_of(&m["displayName"]),
+                        str_of(&m["description"])
+                    ),
+                })
+                .collect();
+            let commands = list("commands")
+                .iter()
+                .map(|c| {
+                    let name = str_of(&c["name"]);
+                    SlashCommand {
+                        args: if name == "model" {
+                            models.clone()
+                        } else {
+                            vec![]
+                        },
+                        description: short(&str_of(&c["description"])),
+                        hint: c["argumentHint"]
+                            .as_str()
+                            .filter(|h| !h.is_empty())
+                            .map(String::from),
+                        name,
+                    }
+                })
+                .collect();
+            vec![Event::Commands { commands }]
+        }
         (Some("assistant"), _) => blocks()
             .iter()
             .filter_map(|b| match b["type"].as_str() {
@@ -386,6 +422,9 @@ pub async fn run(
         .context("could not start `claude`: is Claude Code installed and on PATH?")?;
     let mut stdin = child.stdin.take().expect("piped");
     let mut lines = BufReader::new(child.stdout.take().expect("piped")).lines();
+    // Asks for the slash commands and models; the answer comes as a line, parsed by `parse_line`.
+    let init = serde_json::json!({"type": "control_request", "request_id": "init", "request": {"subtype": "initialize"}});
+    stdin.write_all(format!("{init}\n").as_bytes()).await?;
 
     loop {
         // Claude also takes turns of its own (news of a background task): show them as they come.
@@ -449,6 +488,15 @@ pub async fn run(
     Ok(())
 }
 
+/// A one-line description: skills' run to paragraphs, and the chat list carries every one.
+fn short(s: &str) -> String {
+    let line = s.lines().next().unwrap_or_default();
+    match line.char_indices().nth(120) {
+        Some((i, _)) => format!("{}…", &line[..i]),
+        None => line.into(),
+    }
+}
+
 /// Is this `result` line the answer to our message? Claude's own turns are tagged with an
 /// `origin`; our message may have joined one, in which case it was echoed (`taken`) first.
 fn answers(result: &Value, taken: bool) -> bool {
@@ -480,6 +528,7 @@ mod tests {
     // Synthetic lines, trimmed copies of the real shapes captured from claude 2.1.337.
     const TURN: &str = r#"{"type":"system","subtype":"hook_started","session_id":"s1"}
 {"type":"system","subtype":"init","session_id":"s1","model":"haiku"}
+{"type":"control_response","response":{"subtype":"success","request_id":"init","response":{"commands":[{"name":"model","description":"Set the AI model","argumentHint":"<model>"},{"name":"context","description":"Show context","argumentHint":""}],"models":[{"value":"sonnet","displayName":"Sonnet 5.5","description":"Fast"}]}}}
 {"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"echo hi"}}]},"session_id":"s1"}
 {"type":"user","message":{"content":[{"tool_use_id":"t1","type":"tool_result","content":"hi","is_error":false}]},"session_id":"s1"}
 {"type":"assistant","message":{"content":[{"type":"text","text":"done"}]},"session_id":"s1"}
@@ -493,7 +542,26 @@ mod tests {
             events,
             vec![
                 Event::SessionStarted {
-                    session_id: "s1".into()
+                    session_id: "s1".into(),
+                },
+                Event::Commands {
+                    commands: vec![
+                        SlashCommand {
+                            name: "model".into(),
+                            description: "Set the AI model".into(),
+                            hint: Some("<model>".into()),
+                            args: vec![Arg {
+                                value: "sonnet".into(),
+                                description: "Sonnet 5.5 · Fast".into()
+                            }],
+                        },
+                        SlashCommand {
+                            name: "context".into(),
+                            description: "Show context".into(),
+                            hint: None,
+                            args: vec![],
+                        },
+                    ]
                 },
                 Event::ToolStarted {
                     id: "t1".into(),
