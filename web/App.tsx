@@ -38,12 +38,12 @@ function Nav() {
         )}
         {machines.map((m) => {
           const { projects, loose, kids } = sidebar(m.list, m.tree, archive);
-          const row = (c: any, depth: number, indent = 0): React.ReactNode => (
+          const row = (c: any, depth: number): React.ReactNode => (
             <Fragment key={c.id}>
               <div
                 className={`chat${isOpen(m, c.id) ? " on" : ""}${c.archived ? " archived" : ""}${c.waiting ? " waiting" : ""}`}
                 // One 18px step per level: a child's └ sits under its parent's ring, its ring under the name.
-                style={{ paddingLeft: `${28 + indent + Math.max(0, depth - 1) * 18}px` }}
+                style={{ paddingLeft: `${28 + Math.max(0, depth - 1) * 18}px` }}
                 title={c.cwd}
                 onClick={() => open(m, c.id)}
                 onContextMenu={(e) => {
@@ -92,7 +92,7 @@ function Nav() {
                   </button>
                 )}
               </div>
-              {kids(c).map((k) => row(k, depth + 1, indent))}
+              {kids(c).map((k) => row(k, depth + 1))}
             </Fragment>
           );
           // A group header with an optional ＋ (hidden in the archived view).
@@ -116,8 +116,7 @@ function Nav() {
                     <Fragment key={w.id}>
                       {/* A branch shows only when several chats share it. */}
                       {roots.length > 1 && head("workspace", w.name, w.branch ? `${w.branch}\n${w.path}` : w.path, [`New chat in ${w.name}`, () => send(m, { type: "create", harness: harness(), session: null, model: null, permission_mode: "auto", workspace: w.id })])}
-                      {/* Under a header, chats indent one step so they read as its own. */}
-                      {roots.map((c) => row(c, 0, roots.length > 1 ? 18 : 0))}
+                      {roots.map((c) => row(c, 0))}
                     </Fragment>
                   ))}
                 </Fragment>
