@@ -3,7 +3,7 @@ import { marked } from "marked";
 import DOMPurify from "dompurify";
 import { board, nextStatus, stateOf, type Todo, todoRows } from "./board";
 import { group } from "./group";
-import { away, sidebar } from "./sidebar";
+import { away, sidebar, tryAction } from "./sidebar";
 import { type Ev, PAGE, editOutbox, getVersion, isOpen, machines, open, outbox, post, restore, s, send, subscribe } from "./store";
 
 // Only components here, so Fast Refresh swaps edits in place and keeps their state.
@@ -60,11 +60,16 @@ function Nav() {
             </Fragment>
           );
           // A group header with an optional ＋ (hidden in the archived view).
-          const head = (cls: string, label: string, title: string, add?: [string, () => void]) => (
+          const head = (cls: string, label: string, title: string, add?: [string, () => void], act?: [string, () => void]) => (
             <div className={cls} title={title}>
               <span className="label">{label}</span>
+              {act && !archive && (
+                <button className="rm" disabled={!m.up} onClick={act[1]}>
+                  {act[0]}
+                </button>
+              )}
               {add && !archive && (
-                <button className="rm" disabled={!m.up} title={add[0]} aria-label={add[0]} onClick={add[1]}>
+                <button className="rm" style={act ? { marginLeft: 6 } : undefined} disabled={!m.up} title={add[0]} aria-label={add[0]} onClick={add[1]}>
                   +
                 </button>
               )}
@@ -79,15 +84,21 @@ function Nav() {
                     const name = prompt(`New workspace in ${p.name}: branch name (kebab-case)`)?.trim();
                     if (name) send(m, { type: "new_workspace", project: p.id, name, harness: harness() });
                   }])}
-                  {workspaces.map(({ w, roots }) => (
-                    <Fragment key={w.id}>
-                      {head("workspace", w.name, w.branch ? `${w.branch}\n${w.path}` : w.path, [
-                        `New chat in ${w.name}`,
-                        () => send(m, { type: "create", harness: harness(), session: null, model: null, permission_mode: "auto", workspace: w.id }),
-                      ])}
-                      {roots.map((c) => row(c, 0))}
-                    </Fragment>
-                  ))}
+                  {workspaces.map(({ w, roots }) => {
+                    const t = tryAction(m.tree, w);
+                    return (
+                      <Fragment key={w.id}>
+                        {head(
+                          "workspace",
+                          t?.tried ? `${w.name} (showing ${t.tried})` : w.name,
+                          w.branch ? `${w.branch}\n${w.path}` : w.path,
+                          [`New chat in ${w.name}`, () => send(m, { type: "create", harness: harness(), session: null, model: null, permission_mode: "auto", workspace: w.id })],
+                          t ? [t.label, () => send(m, { type: "try", workspace: t.id })] : undefined,
+                        )}
+                        {roots.map((c) => row(c, 0))}
+                      </Fragment>
+                    );
+                  })}
                 </Fragment>
               ))}
               {loose.length > 0 && head("project", "Other folders", "Chats outside any added repo")}
