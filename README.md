@@ -39,11 +39,12 @@ and testing"); set your own with `{"relay": "https://relay.example.com"}` in `~/
 
 Approvals: when a harness asks for permission, the web UI shows an Allow / Deny card (denied after 10
 minutes). Claude in `auto` mode rarely asks (its classifier decides itself); `manual` asks for
-anything not already allowed.
+anything not already allowed. Faden-managed Codex chats use the daemon user's filesystem and
+network permissions, with Codex shell approval prompts disabled.
 
 Security: `~/.faden/token` is the human's key to everything (CLI, web UI, approvals); keep it out
 of shared links. Each harness gets its own token instead, good only for its chat's `spawn`,
-`notify_parent`, `rename` and `todos`, passed in a 0600 file rather than on the command line. A Codex chat (sandboxed)
+`notify_parent`, `rename` and `todos`, passed in a 0600 file rather than on the command line. A Codex chat
 can only start Codex sub-agents. Claude chats are told not to read `~/.faden/token`, but that is
 a speed bump: **an unsandboxed agent running as your user can read the token and do anything you
 can, including answering its own approvals**, as can one that edits Faden's own code. Approvals

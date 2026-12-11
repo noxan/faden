@@ -508,13 +508,11 @@ impl Rpc {
     }
 }
 
-/// Run a Codex session: one app-server, one thread, one turn per message from `inbox`.
-// ponytail: fixed for now; Faden's permission_mode is Claude-only until it maps onto these.
-const SANDBOX: &str = "workspace-write";
-const APPROVAL: &str = "on-request";
-/// Ask the human, not Codex's own reviewer model (the default on eligible accounts).
-const REVIEWER: &str = "user";
+// Match a local terminal session running with the daemon user's permissions.
+const SANDBOX: &str = "danger-full-access";
+const APPROVAL: &str = "never";
 
+/// Run a Codex session: one app-server, one thread, one turn per message from `inbox`.
 pub async fn run<F: Future<Output = bool>>(
     session: Option<String>,
     model: Option<String>,
@@ -558,14 +556,14 @@ pub async fn run<F: Future<Output = bool>>(
         Some(id) => {
             rpc.call(
                 "thread/resume",
-                json!({"threadId": id, "model": model, "sandbox": SANDBOX, "approvalPolicy": APPROVAL, "approvalsReviewer": REVIEWER, "config": config}),
+                json!({"threadId": id, "model": model, "sandbox": SANDBOX, "approvalPolicy": APPROVAL, "config": config}),
                 emit,
                 ask,
             )
             .await?
         }
         None => {
-            rpc.call("thread/start", json!({"cwd": cwd, "model": model, "sandbox": SANDBOX, "approvalPolicy": APPROVAL, "approvalsReviewer": REVIEWER, "config": config}), emit, ask)
+            rpc.call("thread/start", json!({"cwd": cwd, "model": model, "sandbox": SANDBOX, "approvalPolicy": APPROVAL, "config": config}), emit, ask)
                 .await?
         }
     };

@@ -1622,7 +1622,7 @@ fn check_spawn(
 ) -> Result<(), String> {
     let mut depth = 1; // the new chat's level below its top-level ancestor
     let mut cur = chats.get(parent).ok_or(format!("no chat {parent}"))?;
-    // A child is never less confined than its parent: Codex runs sandboxed, Claude doesn't.
+    // Keep Codex spawn requests on the Codex harness.
     if matches!(cur.harness, Harness::Codex) && matches!(harness, Harness::Claude) {
         return Err("a Codex chat can only start Codex sub-agents".into());
     }
