@@ -69,7 +69,9 @@
   button.link { border: 0; background: none; padding: 0; font: inherit; color: light-dark(#06c, #6af); cursor: pointer; text-decoration: underline; }
   .error { color: light-dark(#c00, #f66); } .end { margin-bottom: 4px; } .working { color: light-dark(#b07800, #e0b040); font-family: monospace; }
   form { display: flex; } input, textarea { flex: 1; padding: 10px; font: inherit; }
-  input, textarea, select { background: Canvas; color: CanvasText; } /* dark field bg otherwise clashes with the bare buttons beside it */ textarea { resize: none; }
+  input, textarea { background: Canvas; color: CanvasText; } /* dark field bg otherwise clashes with the bare buttons beside it */ textarea { resize: none; }
+  /* dark only: restyling these drops their native look, which light mode keeps */
+  @media (prefers-color-scheme: dark) { select, button { background: Canvas; border: 1px solid #555; border-radius: 4px; padding: 2px 8px; } }
   #chats { flex: 1; overflow: auto; min-height: 0; } /* only the list scrolls; top and bottom items stay put */
   .view { border: none; border-top: 1px solid light-dark(#ddd, #444); background: none; padding: 6px 8px; text-align: left; cursor: pointer; color: light-dark(#666, #aaa); font: inherit; }
   #chats .view { border-top: none; border-bottom: 1px solid light-dark(#ddd, #444); width: 100%; }
