@@ -682,6 +682,7 @@ function Compose() {
           }}
         />
         <textarea
+          id="message"
           placeholder={s.current && !s.current.m.up ? `${s.current.m.name} is offline; messages wait` : "Message"}
           autoFocus
           rows={Math.min(8, text.split("\n").length)}

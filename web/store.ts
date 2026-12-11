@@ -142,6 +142,7 @@ function onMessage(m: Machine, msg: any) {
   if (msg.type === "created") {
     send(m, { type: "list" });
     open(m, msg.chat.id);
+    document.querySelector<HTMLTextAreaElement>("#message")?.focus(); // autoFocus only fires on mount
   }
   if (msg.type === "error") line("error", `${m.name}: ${msg.message}`);
   const c = m.chats[msg.chat];
