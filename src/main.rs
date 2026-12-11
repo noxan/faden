@@ -9,6 +9,7 @@ mod proto;
 #[cfg(feature = "iroh")]
 mod remote;
 mod tree;
+mod trial;
 
 use clap::{Parser, Subcommand};
 use proto::Harness;
@@ -67,6 +68,13 @@ enum Cmd {
     },
     /// Archive an idle chat; also drops a clean sub-agent worktree and merged branch.
     Rm { chat: String },
+    /// Show a chat's workspace (HEAD, edits, untracked files) on its repo's main checkout, to
+    /// build it there; run again to refresh. `--undo` puts main back as it was.
+    Try {
+        chat: String,
+        #[arg(long)]
+        undo: bool,
+    },
     /// Send a message to a chat and print its turn.
     Send { chat: String, message: String },
     /// Edit a chat's todo list as a human; the agent is told with its next message.
@@ -139,6 +147,7 @@ async fn main() {
             cmd: RepoCmd::Add { path },
         } => client::repo_add(port, path).await,
         Cmd::Rm { chat } => client::rm(port, chat).await,
+        Cmd::Try { chat, undo } => client::try_on_main(port, chat, undo).await,
         Cmd::Send { chat, message } => match client::send(port, chat, message).await {
             Ok(true) => std::process::exit(1), // the turn failed; its error was printed
             other => other.map(|_| ()),

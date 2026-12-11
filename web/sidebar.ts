@@ -7,6 +7,18 @@ export type Tree = { projects: any[]; workspaces: any[] };
 // A mirror Conductor no longer lists (closed, archived or done there) leaves the sidebar too.
 export const away = (c: any) => c.archived || (c.conductor && !c.running);
 
+// A workspace's "try on main" action: a worktree tries (or, if tried already, refreshes); a main
+// being tried undoes. Its id is what `try` is sent with; `tried` names what main shows.
+export function tryAction(tree: Tree, w: any): { label: string; id: string; tried?: string } | null {
+  const main = tree.workspaces.find((x) => x.project === w.project && !x.branch && x.name === "main");
+  if (!main) return null;
+  if (w.id === main.id) {
+    const t = main.trial && tree.workspaces.find((x) => x.id === main.trial.workspace);
+    return main.trial ? { label: "Undo", id: w.id, tried: t?.name ?? main.trial.workspace } : null;
+  }
+  return w.branch ? { label: main.trial?.workspace === w.id ? "Refresh" : "Try on main", id: w.id } : null;
+}
+
 export function sidebar(list: any[], tree: Tree, archive: boolean) {
   const view = list.filter((c) => !!away(c) === archive);
   const ids = new Set(view.map((c) => c.id));

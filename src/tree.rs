@@ -31,6 +31,20 @@ pub struct Workspace {
     /// The chat that spawned it; it shows under that chat.
     #[serde(default)]
     pub parent_chat: Option<String>,
+    /// Main only: the worktree whose state the checkout currently shows (see `trial`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trial: Option<Trial>,
+}
+
+/// A worktree tried on main: what to put back on undo.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Trial {
+    /// The tried workspace's id.
+    pub workspace: String,
+    /// The branch main was on, or its sha if it was detached.
+    pub back: String,
+    /// Sha of the stash holding main's own uncommitted work, if it had any.
+    pub stash: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -82,6 +96,7 @@ impl Tree {
             branch: None,
             path: repo.into(),
             parent_chat: None,
+            trial: None,
         });
         project
     }
@@ -125,6 +140,7 @@ impl Tree {
             branch: g.branch,
             path: g.top,
             parent_chat: None,
+            trial: None,
         });
         Some(id)
     }
@@ -217,10 +233,16 @@ fn folder_name(p: &Path) -> String {
 
 /// Run git in `dir`; stdout on success.
 pub fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+    git_env(dir, args, &[])
+}
+
+/// `git` with extra environment variables.
+pub fn git_env(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<String, String> {
     let out = std::process::Command::new("git")
         .arg("-C")
         .arg(dir)
         .args(args)
+        .envs(env.iter().copied())
         .output();
     match out {
         Ok(o) if o.status.success() => Ok(String::from_utf8_lossy(&o.stdout).trim().to_string()),

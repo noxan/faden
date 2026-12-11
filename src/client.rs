@@ -133,6 +133,34 @@ pub async fn rm(port: u16, chat: String) -> anyhow::Result<()> {
     }
 }
 
+/// Try a chat's workspace on its project's main checkout, or with `undo` put main back.
+pub async fn try_on_main(port: u16, chat: String, undo: bool) -> anyhow::Result<()> {
+    let mut conn = Conn::open(port, false).await?;
+    conn.send(ClientMsg::List).await?;
+    let ServerMsg::Chats { chats, tree } = conn.recv().await? else {
+        bail!("unexpected reply");
+    };
+    let ws = chats
+        .iter()
+        .find(|c| c.id == chat)
+        .and_then(|c| c.workspace.as_deref())
+        .and_then(|w| tree.workspace(w))
+        .with_context(|| format!("chat {chat} has no workspace"))?;
+    let target = if undo {
+        tree.main_of(&ws.project).context("project has no main")?
+    } else {
+        ws
+    };
+    conn.send(ClientMsg::Try {
+        workspace: target.id.clone(),
+    })
+    .await?;
+    match conn.recv().await? {
+        ServerMsg::Error { message } => bail!(message),
+        _ => Ok(()),
+    }
+}
+
 /// Edit a chat's todo list as a human, then print the list.
 pub async fn todo(port: u16, chat: String, op: TodoOp) -> anyhow::Result<()> {
     let mut conn = Conn::open(port, false).await?;
