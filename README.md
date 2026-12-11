@@ -12,6 +12,11 @@ Run coding agents (Claude Code, Codex) on your machines, together.
 Claude Code and Codex sessions open in a terminal on the daemon's machine (or in Conductor) show up by themselves, read-only,
 until their terminal closes.
 
+Sub-agents: an agent's `spawn` tool starts a chat in its own worktree, shown under it, which merges its
+own work and reports back. With `peer` the new chat is top-level instead, reports to no one and waits
+for you. `faden detach <chat>` ("Make top-level" in the sidebar's right-click menu) makes an existing
+sub-agent top-level; it keeps its worktree and history.
+
 Try on main: `faden try <chat>` makes the repo's main checkout show that chat's worktree exactly (its
 HEAD, uncommitted and untracked changes) so you can build it there; run it again to refresh, and
 `faden try <chat> --undo` puts main back (branch, edits and all). Main's own edits are stashed meanwhile;
