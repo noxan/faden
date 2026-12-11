@@ -109,7 +109,7 @@ enum Cmd {
     /// Send a message to a chat and print its turn.
     Send { chat: String, message: String },
     /// Edit a chat's todo list as a human; the agent is told with its next message.
-    /// OP is JSON, e.g. '{"kind":"add","title":"x"}' (also rename, status, delete).
+    /// OP is JSON, e.g. '{"kind":"add","title":"x"}' (also rename, status, delete, assign).
     Todo { chat: String, op: String },
     /// Print this daemon's Iroh address, for `faden connect` on another machine.
     #[cfg(feature = "iroh")]

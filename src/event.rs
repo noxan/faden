@@ -7,11 +7,30 @@ use serde_json::Value;
 pub struct Todo {
     pub title: String,
     pub status: TodoStatus,
-    /// The sub-agent on it: its name or chat id.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent: Option<String>,
+    /// The sub-agents on it: names or chat ids. Also reads the old single `agent` string.
+    #[serde(
+        default,
+        alias = "agent",
+        deserialize_with = "one_or_many",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub agents: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+}
+
+/// A string or a list of strings, as a list.
+fn one_or_many<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(String),
+        Many(Vec<String>),
+    }
+    Ok(match OneOrMany::deserialize(d)? {
+        OneOrMany::One(s) => vec![s],
+        OneOrMany::Many(v) => v,
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -28,10 +47,25 @@ pub enum TodoStatus {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TodoOp {
-    Add { title: String },
-    Rename { title: String, to: String },
-    Status { title: String, to: TodoStatus },
-    Delete { title: String },
+    Add {
+        title: String,
+    },
+    Rename {
+        title: String,
+        to: String,
+    },
+    Status {
+        title: String,
+        to: TodoStatus,
+    },
+    Delete {
+        title: String,
+    },
+    /// Set who is on it; empty unassigns.
+    Assign {
+        title: String,
+        agents: Vec<String>,
+    },
 }
 
 impl TodoOp {
@@ -49,7 +83,7 @@ impl TodoOp {
                 items.push(Todo {
                     title: title.clone(),
                     status: TodoStatus::Open,
-                    agent: None,
+                    agents: vec![],
                     note: None,
                 });
                 format!("added {title:?}")
@@ -64,6 +98,14 @@ impl TodoOp {
                 items[i].status = *to;
                 let to = serde_json::to_value(to).unwrap();
                 format!("marked {title:?} {}", to.as_str().unwrap())
+            }
+            TodoOp::Assign { title, agents } => {
+                let i = find(items, title)?;
+                items[i].agents = agents.clone();
+                match agents.is_empty() {
+                    true => format!("unassigned {title:?}"),
+                    false => format!("assigned {title:?} to {}", agents.join(", ")),
+                }
             }
             TodoOp::Delete { title } => {
                 let i = find(items, title)?;
@@ -205,12 +247,30 @@ mod tests {
 
     #[test]
     fn todos_round_trip() {
-        let json = r#"{"type":"todos","items":[{"title":"a","status":"running","agent":"x","note":"n"},{"title":"b","status":"done"}]}"#;
+        let json = r#"{"type":"todos","items":[{"title":"a","status":"running","agents":["x"],"note":"n"},{"title":"b","status":"done"}]}"#;
         let event: Event = serde_json::from_str(json).unwrap();
         assert!(
             matches!(&event, Event::Todos { items, .. } if items[1].status == TodoStatus::Done)
         );
         assert_eq!(serde_json::to_string(&event).unwrap(), json);
+    }
+
+    /// Old logs and calls name one `agent`; both forms load as a list, saved as `agents`.
+    #[test]
+    fn todo_agents_one_or_many() {
+        let old: Todo =
+            serde_json::from_str(r#"{"title":"a","status":"open","agent":"x"}"#).unwrap();
+        assert_eq!(old.agents, ["x"]);
+        let json = r#"{"title":"WP5 transport","status":"running","agents":["transport-choice","iroh-browser-spike"]}"#;
+        let new: Todo = serde_json::from_str(json).unwrap();
+        assert_eq!(new.agents, ["transport-choice", "iroh-browser-spike"]);
+        assert_eq!(serde_json::to_string(&new).unwrap(), json);
+        let none: Todo = serde_json::from_str(r#"{"title":"a","status":"open"}"#).unwrap();
+        assert!(none.agents.is_empty());
+        assert_eq!(
+            serde_json::to_string(&none).unwrap(),
+            r#"{"title":"a","status":"open"}"#
+        );
     }
 
     #[test]
@@ -219,13 +279,14 @@ mod tests {
         let ops: Vec<TodoOp> = serde_json::from_str(
             r#"[{"kind":"add","title":"a"},{"kind":"add","title":"b"},
                 {"kind":"rename","title":"a","to":"c"},{"kind":"status","title":"c","to":"done"},
-                {"kind":"delete","title":"b"}]"#,
+                {"kind":"delete","title":"b"},
+                {"kind":"assign","title":"c","agents":["x","y"]}]"#,
         )
         .unwrap();
         let said: Vec<String> = ops.iter().map(|o| o.apply(&mut items).unwrap()).collect();
         assert_eq!(
             said.join("; "),
-            r#"added "a"; added "b"; renamed "a" to "c"; marked "c" done; removed "b""#
+            r#"added "a"; added "b"; renamed "a" to "c"; marked "c" done; removed "b"; assigned "c" to x, y"#
         );
         assert_eq!(items.len(), 1);
         assert_eq!(

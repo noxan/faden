@@ -137,7 +137,7 @@ fn tools() -> Value {
                         "properties": {
                             "title": {"type": "string"},
                             "status": {"type": "string", "enum": ["open", "running", "waiting", "done"]},
-                            "agent": {"type": "string", "description": "Name or chat id of the sub-agent on it."},
+                            "agents": {"type": "array", "items": {"type": "string"}, "description": "Names or chat ids of the sub-agents on it."},
                             "note": {"type": "string"}
                         },
                         "required": ["title", "status"]
