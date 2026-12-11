@@ -3769,6 +3769,7 @@ mod tests {
                     status_override: Some(ChatStatus::Done),
                     ..info(id, None, true)
                 },
+                name_request: None,
                 log: vec![],
                 live: broadcast::channel(1).0,
                 wake: Default::default(),

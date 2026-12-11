@@ -30,8 +30,7 @@ const params = new URLSearchParams(location.hash.slice(1));
 const spec = params.get("d") ?? `local:${params.get("port") ?? 7777}:${params.get("token")}`;
 export const machines: Machine[] = spec.split(",").map((entry) => {
   const [name, port, token] = entry.split(":");
-  return { name, port, token, ws: null, up: false, list: [], usage: [], version: null, harnessSwitches: [], tree: { projects: [], workspaces: [] }, chats: {} };
-  return { name, port, token, ws: null, up: false, list: [], usage: [], pullRequests: {}, tree: { projects: [], workspaces: [] }, chats: {} };
+  return { name, port, token, ws: null, up: false, list: [], usage: [], pullRequests: {}, version: null, harnessSwitches: [], tree: { projects: [], workspaces: [] }, chats: {} };
 });
 export const PAGE = 100;
 
