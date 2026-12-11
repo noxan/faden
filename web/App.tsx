@@ -156,9 +156,11 @@ function Nav() {
             </Fragment>;
           };
           // A group header with an optional ＋ (hidden in the archived view).
-          const head = (cls: string, label: string, title: string, add?: [string, () => void]) => (
+          const head = (cls: string, label: string, title: string, key: string, add?: [string, () => void]) => (
             <div className={cls} title={title}>
-              <span className="label">{label}</span>
+              <button className="label" aria-expanded={!folded.includes(key)} onClick={() => fold(key)}>
+                {folded.includes(key) ? "▸" : "▾"} {label}
+              </button>
               {add && !archive && (
                 <button className="rm" disabled={!m.up} title={add[0]} aria-label={add[0]} onClick={add[1]}>
                   +
@@ -177,16 +179,16 @@ function Nav() {
               {m.up && status !== "all" && !projects.length && !loose.length && <div className="empty-status">No matching sessions</div>}
               {projects.map(({ p, workspaces }) => (
                 <Fragment key={p.id}>
-                  {head("project", p.name, p.id, [`New chat in ${p.name}`, () => send(m, { type: "new_workspace", project: p.id, name: "", harness: harness() })])}
-                  {workspaces.map(({ w, roots }) => (
+                  {head("project", p.name, p.id, `project:${m.name}:${p.id}`, [`New chat in ${p.name}`, () => send(m, { type: "new_workspace", project: p.id, name: "", harness: harness() })])}
+                  {!folded.includes(`project:${m.name}:${p.id}`) && workspaces.map(({ w, roots }) => (
                     <Fragment key={w.id}>
                       {roots.map((c) => row(c, 0))}
                     </Fragment>
                   ))}
                 </Fragment>
               ))}
-              {loose.length > 0 && head("project", "Other folders", "Chats outside any added project")}
-              {loose.map((c) => row(c, 0))}
+              {loose.length > 0 && head("project", "Other folders", "Chats outside any added project", `loose:${m.name}`)}
+              {!folded.includes(`loose:${m.name}`) && loose.map((c) => row(c, 0))}
               </>}
             </Fragment>
           );
