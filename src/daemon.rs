@@ -7,7 +7,7 @@ use crate::proto::{
     ChatInfo, ChatStatus, ClientMsg, HARNESS_SWITCHES, Harness, ServerMsg, Turn, Upload,
     sub_agent_line,
 };
-use crate::tree::{Tree, Workspace, git, git_of};
+use crate::tree::{Tree, Workspace, git, git_of, github_of};
 use crate::trial;
 use crate::{claude, codex};
 use anyhow::Context;
@@ -1526,9 +1526,18 @@ fn place(d: &Daemon, cwd: &Path, parent: Option<&str>) -> Option<String> {
         random_hex(4)
     });
     if *tree != before {
+        fill_github(&mut tree);
         save_tree(d.port, &tree);
     }
     ws
+}
+
+/// Look up the GitHub page of repos that have none yet.
+// shortcut: a changed origin isn't picked up once found; refresh on load if that matters.
+fn fill_github(tree: &mut Tree) {
+    for r in tree.repos.iter_mut().filter(|r| r.github.is_none()) {
+        r.github = github_of(&r.path);
+    }
 }
 
 /// Add the repo at `path` (any folder in it) as a one-repo project.
@@ -1541,6 +1550,7 @@ fn add_repo(d: &Daemon, path: &Path) -> Result<(), String> {
         .map_err(|_| format!("{} has no commit yet", g.repo.display()))?;
     let mut tree = d.tree.lock().unwrap();
     tree.add_repo(&g.repo, &mut || random_hex(4));
+    fill_github(&mut tree);
     save_tree(d.port, &tree);
     drop(tree);
     let _ = d.changed.send(());
@@ -2826,7 +2836,11 @@ fn tree_path(port: u16) -> PathBuf {
 
 fn load_tree(port: u16) -> anyhow::Result<Tree> {
     match std::fs::read_to_string(tree_path(port)) {
-        Ok(t) => serde_json::from_str(&t).context("bad projects.json"),
+        Ok(t) => {
+            let mut tree: Tree = serde_json::from_str(&t).context("bad projects.json")?;
+            fill_github(&mut tree);
+            Ok(tree)
+        }
         Err(_) => Ok(Tree::default()), // first start
     }
 }
@@ -4079,6 +4093,7 @@ mod tests {
         d.tree.lock().unwrap().repos = vec![crate::tree::Repo {
             id: "r".into(),
             path: cwd.clone(),
+            github: None,
         }];
         let mut info = info("a", None, false);
         info.cwd = cwd.clone();

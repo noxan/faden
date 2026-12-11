@@ -10,6 +10,9 @@ use std::path::{Path, PathBuf};
 pub struct Repo {
     pub id: String,
     pub path: PathBuf,
+    /// `https://github.com/owner/repo` when origin is on GitHub (see `github_of`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github: Option<String>,
 }
 
 /// 1..n repos; members and sharing will attach here or to a workspace, never to a chat.
@@ -79,6 +82,7 @@ impl Tree {
                 self.repos.push(Repo {
                     id: id.clone(),
                     path: repo.into(),
+                    github: None,
                 });
                 id
             }
@@ -274,6 +278,19 @@ pub fn git_env(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<String
 }
 
 /// Ask git where `dir` is; `None` for a folder outside any repo (or gone).
+/// The GitHub page of `repo`'s origin, if it is on GitHub.
+pub fn github_of(repo: &Path) -> Option<String> {
+    github_url(&git(repo, &["remote", "get-url", "origin"]).ok()?)
+}
+
+/// `git@github.com:o/r.git`, `https://github.com/o/r`, `ssh://git@github.com/o/r.git` → `https://github.com/o/r`.
+fn github_url(remote: &str) -> Option<String> {
+    let (_, path) = remote.split_once("github.com")?;
+    let path = path.trim_start_matches([':', '/']).trim_end_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    (path.split('/').count() == 2).then(|| format!("https://github.com/{path}"))
+}
+
 pub fn git_of(dir: &Path) -> Option<Git> {
     if !dir.is_dir() {
         return None;
@@ -300,6 +317,24 @@ pub fn git_of(dir: &Path) -> Option<Git> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn github_url_from_remotes() {
+        for r in [
+            "git@github.com:o/r.git",
+            "https://github.com/o/r",
+            "ssh://git@github.com/o/r.git",
+            "https://github.com/o/r/",
+        ] {
+            assert_eq!(
+                github_url(r).as_deref(),
+                Some("https://github.com/o/r"),
+                "{r}"
+            );
+        }
+        assert_eq!(github_url("git@gitlab.com:o/r.git"), None);
+        assert_eq!(github_url("https://github.com/o"), None);
+    }
 
     fn ids() -> impl FnMut() -> String {
         let mut n = 0;
