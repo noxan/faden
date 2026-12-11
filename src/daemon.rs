@@ -1302,7 +1302,7 @@ pub fn spawn_subagent(
     let branch = name;
     let home = std::env::home_dir().ok_or("no home dir")?;
     let path = home.join(".faden/workspaces").join(name);
-    worktree(&repo_dir(repo, cwd)?, &path, branch)?;
+    worktree(d, &repo_dir(repo, cwd)?, &path, branch)?;
     let chat = create(
         d,
         harness,
@@ -1404,10 +1404,20 @@ fn check_name(name: &str) -> Result<(), String> {
 }
 
 /// `git worktree add` of the repo containing `cwd`, at `path`, on a new `branch`.
-fn worktree(cwd: &Path, path: &Path, branch: &str) -> Result<(), String> {
+fn worktree(d: &Daemon, cwd: &Path, path: &Path, branch: &str) -> Result<(), String> {
     let top = PathBuf::from(git(cwd, &["rev-parse", "--show-toplevel"])?);
     let p = path.to_str().ok_or("non-utf8 path")?;
-    git(&top, &["worktree", "add", "-b", branch, p, "HEAD"])?;
+    // A checkout showing a try is on a throwaway snapshot; branch from where it goes back to.
+    let base = d
+        .tree
+        .lock()
+        .unwrap()
+        .workspaces
+        .iter()
+        .find(|w| w.path == top)
+        .and_then(|w| w.trial.as_ref())
+        .map_or("HEAD".to_string(), |t| t.back.clone());
+    git(&top, &["worktree", "add", "-b", branch, p, &base])?;
     Ok(())
 }
 
@@ -1498,7 +1508,7 @@ fn new_workspace(
     if path.exists() {
         return Err(format!("{} exists already", path.display()));
     }
-    worktree(&repo, &path, name)?;
+    worktree(d, &repo, &path, name)?;
     let id = random_hex(4);
     {
         let mut tree = d.tree.lock().unwrap();
