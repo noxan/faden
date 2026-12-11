@@ -65,7 +65,7 @@ fn tools() -> Value {
         {
             "name": "spawn",
             "description": "Start a sub-agent: a separate Faden chat in its own git worktree and branch, \
-                working on `task` in parallel. `name` names its worktree folder and branch faden/<name>, and is how humans \
+                working on `task` in parallel. `name` names its worktree folder and branch <name>, and is how humans \
                 find it in the sidebar. The worktree is of your repo unless `repo` names another. It merges its own work into the default branch and reports back to you via \
                 notify_parent. Returns its chat id.",
             "inputSchema": {

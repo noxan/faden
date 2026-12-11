@@ -1027,10 +1027,10 @@ pub fn spawn_subagent(
             harness.unwrap_or(p.harness),
         )
     };
-    let branch = format!("faden/{name}");
+    let branch = name;
     let home = std::env::home_dir().ok_or("no home dir")?;
     let path = home.join(".faden/workspaces").join(name);
-    worktree(&repo_dir(repo, cwd)?, &path, &branch)?;
+    worktree(&repo_dir(repo, cwd)?, &path, branch)?;
     let chat = create(
         d,
         harness,
@@ -1204,7 +1204,7 @@ fn new_workspace(
     create(
         d,
         harness,
-        String::new(),
+        name.into(),
         None,
         None,
         "auto".into(),
