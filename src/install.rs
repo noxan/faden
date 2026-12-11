@@ -85,6 +85,13 @@ pub fn install(port: u16) -> anyhow::Result<()> {
     let file = plist(port)?;
     std::fs::create_dir_all(file.parent().expect("has parent"))?;
     let _ = launchctl(&["bootout", &target(port)]); // not loaded yet is fine
+    // bootout returns before the job is gone; bootstrapping then fails with "Input/output error".
+    for _ in 0..50 {
+        if launchctl(&["print", &target(port)]).is_err() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
     std::fs::write(&file, xml)?;
     launchctl(&[
         "bootstrap",
