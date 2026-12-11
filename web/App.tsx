@@ -15,7 +15,7 @@ import { type Ev, type Usage, PAGE, editOutbox, getVersion, isOpen, machines, op
 function Nav() {
   const [archive, setArchive] = useState(false);
   // Right-click menu: where, and its items.
-  const [menu, setMenu] = useState<{ x: number; y: number; items: [string, () => void, string?][] } | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; title?: string; items: [string, () => void, string?][] } | null>(null);
   useEffect(() => {
     if (!menu) return;
     const close = () => setMenu(null);
@@ -56,7 +56,7 @@ function Nav() {
                     const name = prompt("New name", c.name)?.trim();
                     if (name) send(m, { type: "rename", chat: c.id, name });
                   }]);
-                  if (!archive && m.up) e.preventDefault(), setMenu({ x: e.clientX, y: e.clientY, items });
+                  if (!archive && m.up) e.preventDefault(), setMenu({ x: e.clientX, y: e.clientY, title: w?.branch, items });
                 }}
               >
                 {depth > 0 && <span className="branch">└</span>}
@@ -120,6 +120,7 @@ function Nav() {
       </div>
       {menu && (
         <div className="menu" role="menu" style={{ left: menu.x, top: menu.y }}>
+          {menu.title && <div className="title">{menu.title}</div>}
           {menu.items.map(([label, run, keys]) => (
             <button key={label} role="menuitem" autoFocus onClick={() => (setMenu(null), run())}>
               {label}
