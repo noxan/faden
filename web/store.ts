@@ -201,7 +201,7 @@ function onMessage(m: Machine, msg: any) {
     m.version = msg.version ?? null;
     m.harnessSwitches = msg.harness_switches ?? [];
     m.pullRequests = msg.pull_requests ?? {};
-    m.tree = { projects: msg.projects ?? [], workspaces: msg.workspaces ?? [] };
+    m.tree = { repos: msg.repos ?? [], projects: msg.projects ?? [], workspaces: msg.workspaces ?? [] };
   }
   if (msg.type === "created") {
     send(m, { type: "list" });
