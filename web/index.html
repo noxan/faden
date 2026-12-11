@@ -17,17 +17,18 @@
   nav .project { font-weight: 500; }
   nav .project:hover .rm { opacity: 0.6; }
   nav .label { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-  .menu { position: fixed; z-index: 10; background: light-dark(#fff, #222); border: 1px solid light-dark(#ddd, #444); border-radius: 4px; box-shadow: 0 2px 8px #0002; padding: 4px 0; max-height: calc(100dvh - 18px); overflow-y: auto; }
+  .menu { position: fixed; z-index: 10; background: light-dark(#fff, #222); border: 1px solid light-dark(#ddd, #444); border-radius: 4px; box-shadow: 0 2px 8px #0002; padding: 4px 0; }
   .menu button { display: block; width: 100%; border: none; background: none; padding: 4px 12px; text-align: left; cursor: pointer; font: inherit; } .menu button:hover, .menu button:focus-visible { background: light-dark(#eee, #333); }
   .menu .title { padding: 4px 12px; color: #999; border-bottom: 1px solid light-dark(#eee, #333); margin-bottom: 4px; user-select: text; }
   .menu .menu-row { display: flex; padding: 0; }
   .menu .refresh-name { flex: 0 0 auto; width: auto; padding: 4px 8px; color: light-dark(#555, #aaa); }
   nav .chat-label { min-width: 0; display: grid; }
-  nav .chat-pr { white-space: normal; font-size: 11px; color: light-dark(#6740a0, #b49be0); }
+  nav .chat-pr { white-space: normal; text-decoration: none; font-size: 11px; color: light-dark(#6740a0, #b49be0); }
   .menu kbd { float: right; margin-left: 24px; font: inherit; color: #999; }
-  .menu-status { border-top: 1px solid light-dark(#ddd, #444); margin-top: 4px; padding-top: 4px; }
-  .menu-heading { display: block; padding: 4px 12px; color: light-dark(#666, #aaa); font-size: 12px; }
   .menu-check { float: right; margin-left: 16px; }
+  .submenu { position: relative; }
+  .submenu > .menu { display: none; position: absolute; left: 100%; top: -5px; white-space: nowrap; }
+  .submenu:hover > .menu, .submenu:focus-within > .menu { display: block; }
   .rm { margin-left: auto; border: none; background: none; cursor: pointer; opacity: 0; }
   nav .chat.archived { color: #999; }
   nav .chat:hover .rm, .rm:focus-visible { opacity: 0.6; }
@@ -38,10 +39,7 @@
   nav .tried { flex-shrink: 0; font-size: 11px; padding: 0 5px; border: 1px solid #999; border-radius: 8px; color: #999; }
   nav .status-filter { margin: 6px 8px; }
   nav .empty-status { color: light-dark(#666, #aaa); cursor: default; }
-  .session-status { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 6px 12px; border-bottom: 1px solid light-dark(#ddd, #444); color: light-dark(#666, #aaa); }
-  .session-status label { display: flex; align-items: center; gap: 8px; }
-  .status-filter, .session-status select { font: inherit; }
-  .pr-status a { color: light-dark(#06c, #6cb0ff); }
+  .status-filter { font: inherit; }
   .dot { flex-shrink: 0; width: 8px; height: 8px; margin-right: 7px; border: 1.5px solid currentColor; border-radius: 50%; }
   .dot[data-status="backlog"] { color: #999; }
   .dot[data-status="in_progress"] { color: light-dark(#c07800, #e0b040); background: conic-gradient(currentColor 50%, transparent 0); }

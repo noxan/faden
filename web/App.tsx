@@ -6,7 +6,7 @@ import { group } from "./group";
 import { harnessName, switchActions, switchTargets } from "./handoff";
 import { slash, suggest, type Suggestion } from "./slash";
 import { away, CHAT_STATUSES, type ChatStatus, effectiveStatus, onMain, sidebar, tryActions } from "./sidebar";
-import { type Ev, type Machine, type PullRequestLookup, type Usage, PAGE, closePreview, editOutbox, getVersion, isOpen, machines, open, outbox, post, previewFile, restore, s, send, showSettings, subscribe } from "./store";
+import { type Ev, type Machine, type Usage, PAGE, closePreview, editOutbox, getVersion, isOpen, machines, open, outbox, post, previewFile, restore, s, send, showSettings, subscribe } from "./store";
 import { versionStatus } from "./version";
 
 // Only components here, so Fast Refresh swaps edits in place and keeps their state.
@@ -110,7 +110,7 @@ function Nav() {
                   <span className="label" title={`${c.name}\n${c.cwd}`}>
                     {`${c.name || c.cwd.split("/").pop()} · ${c.harness} · ${c.id}${c.archived ? " (archived)" : c.running ? "" : " (stopped)"}${c.watch ? " (read-only)" : ""}`}
                   </span>
-                  {review && <span className="chat-pr">{`PR #${review.number} · ${PR_STATUS[review.status]}`}</span>}
+                  {review && <a className="chat-pr" href={review.url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>{`PR #${review.number} · ${PR_STATUS[review.status]}`}</a>}
                 </span>
                 {!c.archived && m.tree.workspaces.some((x: any) => x.id === c.workspace && !x.branch) && <span className="unsafe" title="Runs in the main checkout, not a worktree">⚠</span>}
                 {c.workspace && onMain(m.tree, c.workspace) && <span className="tried" title="Tried on main: the main checkout shows this chat's worktree">on main</span>}
@@ -179,26 +179,31 @@ function Nav() {
             <button className="refresh-name" role="menuitem" aria-label="Refresh session name" title="Refresh session name" onClick={() => (setMenu(null), menu.refreshName())}>↻</button>
           </div>
           {canSetStatus && (
-            <div role="group" aria-label="Session status" className="menu-status">
-              <span className="menu-heading">Session status</span>
-              {[[null, "Automatic"], ...Object.entries(CHAT_STATUSES)].map(([value, label]) => {
-                const checked = (menuChat.status_override ?? null) === value;
-                return (
-                  <button
-                    key={label}
-                    role="menuitemradio"
-                    aria-checked={checked}
-                    disabled={!menu.m.up}
-                    onClick={() => {
-                      send(menu.m, { type: "set_status", chat: menu.id, status: value });
-                      setMenu(null);
-                    }}
-                  >
-                    {label}
-                    {checked && <span className="menu-check" aria-hidden="true">✓</span>}
-                  </button>
-                );
-              })}
+            <div className="submenu">
+              <button role="menuitem" aria-haspopup="menu">
+                {`Status: ${CHAT_STATUSES[effectiveStatus(menuChat)!]}`}
+                <kbd aria-hidden="true">▸</kbd>
+              </button>
+              <div className="menu" role="menu" aria-label="Session status">
+                {[[null, `Automatic (${CHAT_STATUSES[menuChat.status as ChatStatus]})`], ...Object.entries(CHAT_STATUSES)].map(([value, label]) => {
+                  const checked = (menuChat.status_override ?? null) === value;
+                  return (
+                    <button
+                      key={value ?? "auto"}
+                      role="menuitemradio"
+                      aria-checked={checked}
+                      disabled={!menu.m.up}
+                      onClick={() => {
+                        send(menu.m, { type: "set_status", chat: menu.id, status: value });
+                        setMenu(null);
+                      }}
+                    >
+                      {label}
+                      {checked && <span className="menu-check" aria-hidden="true">✓</span>}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           )}
         </div>
@@ -225,39 +230,6 @@ const PR_STATUS = {
   merged: "Merged",
   closed: "Closed",
 };
-
-function PullRequest({ pr }: { pr?: PullRequestLookup }) {
-  if (!pr) return <span className="pr-status">Checking GitHub…</span>;
-  if (pr.result === "missing") return <span className="pr-status">No pull request for this branch</span>;
-  if (pr.result !== "found") return <span className="pr-status">GitHub lookup unavailable</span>;
-  return (
-    <span className="pr-status">
-      <a href={pr.url} target="_blank" rel="noreferrer">PR #{pr.number}</a>
-      {" · "}{PR_STATUS[pr.status]}
-    </span>
-  );
-}
-
-function SessionStatus() {
-  if (!s.current) return null;
-  const { m, id } = s.current;
-  const chat = m.list.find((c) => c.id === id);
-  const reported = chat?.status as ChatStatus | undefined;
-  if (!reported) return null;
-  const status = effectiveStatus(chat);
-  return (
-    <div className="session-status">
-      <label>
-        Session status
-        <select value={chat.status_override ?? ""} disabled={!m.up || chat.archived} onChange={(e) => send(m, { type: "set_status", chat: id, status: e.currentTarget.value || null })}>
-          <option value="">{`Automatic (${CHAT_STATUSES[reported]})`}</option>
-          <StatusOptions />
-        </select>
-      </label>
-      {status === "in_review" && !chat.archived && <PullRequest pr={m.pullRequests[id]} />}
-    </div>
-  );
-}
 
 // A subtle glyph for a todo's status or a sub-agent's state.
 const ICONS: Record<string, string> = {
@@ -1109,7 +1081,6 @@ export function App() {
           <Settings />
         ) : (
           <>
-            <SessionStatus />
             <Board />
             <Log />
             <Compose />

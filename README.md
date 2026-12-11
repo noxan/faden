@@ -30,7 +30,7 @@ branch along if the branch was named after it, and the other way round: `git bra
 picked up when a turn ends.
 
 Session status: Backlog, In progress, In review, Done, or Canceled. Set an override from the
-sidebar's right-click menu, the chat's status selector, or `faden status <chat> in-review`.
+sidebar's right-click Status submenu or `faden status <chat> in-review`.
 Choose Automatic or run `faden status <chat> --automatic` to follow the latest agent status again.
 The sidebar filter and PR lookup use the displayed status. In Automatic mode, Backlog moves to
 In progress when a turn starts. Claude and Codex can report their own status with the Faden MCP tool
@@ -38,7 +38,7 @@ In progress when a turn starts. Claude and Codex can report their own status wit
 Done and Canceled are workflow labels. Use Stop to interrupt a turn and Archive to retire a chat.
 
 GitHub pull requests: an In review session shows its branch's PR number and GitHub's review
-status. Open the chat for the PR link. Install `gh` on the daemon machine and run `gh auth login`
+status in the sidebar, linked to the PR. Install `gh` on the daemon machine and run `gh auth login`
 as the daemon user. Faden checks GitHub when the session enters review and refreshes the result
 about every 30 seconds.
 
