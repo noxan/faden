@@ -101,7 +101,7 @@ function Nav() {
                   })}
                 </Fragment>
               ))}
-              {loose.length > 0 && head("project", "Other folders", "Chats outside any added repo")}
+              {loose.length > 0 && head("project", "Other folders", "Chats outside any added project")}
               {loose.map((c) => row(c, 0))}
             </Fragment>
           );
@@ -570,7 +570,7 @@ function NewChat() {
   );
 }
 
-// Settings, folded at the very bottom of the sidebar: add a repo on a machine.
+// Settings, folded at the very bottom of the sidebar: add a project on a machine.
 // The page font, any installed one by name; empty or missing falls back to the monospace in index.html.
 const FONTS = ["SF Mono", "Menlo", "JetBrains Mono", "Fira Code", "Cascadia Code", "IBM Plex Mono", "Source Code Pro", "Iosevka"];
 const setPageFont = (name: string) => (document.body.style.fontFamily = name.trim() ? `"${name.trim()}", ui-monospace, monospace` : "");
@@ -604,8 +604,8 @@ function Settings() {
             {machines.map((m, i) => <option key={m.name} value={i}>{m.name}</option>)}
           </select>
         )}
-        <input placeholder="~/workspace/repo" required value={path} onChange={(e) => setPath(e.target.value)} />
-        <button disabled={!machines[machine].up}>Add repo</button>
+        <input placeholder="~/workspace/project" required value={path} onChange={(e) => setPath(e.target.value)} />
+        <button disabled={!machines[machine].up}>Add project</button>
       </form>
       {machines.some((m) => m.usage.length > 0) && <h3>Usage</h3>}
       {machines.map((m) =>
