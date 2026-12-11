@@ -347,10 +347,14 @@ pub fn history_from(transcript: &str) -> Vec<Event> {
                         from: None,
                         attention: false,
                     };
-                    // A local slash command (/mcp, /clear) ends with its output, not `turn_duration`.
-                    if text.starts_with("<local-command-stdout>")
-                        || text.starts_with("<local-command-stderr>")
-                    {
+                    // A slash command and its output write no `turn_duration`: each closes its own
+                    // turn. One that prompts the model reopens it, and `turn_duration` ends that.
+                    let local = [
+                        "<command-name>",
+                        "<local-command-stdout>",
+                        "<local-command-stderr>",
+                    ];
+                    if local.iter().any(|tag| text.starts_with(tag)) {
                         vec![user, Event::TurnCompleted { usage: None }]
                     } else {
                         vec![user]
@@ -767,6 +771,7 @@ mod tests {
                     from: None,
                     attention: false,
                 },
+                Event::TurnCompleted { usage: None },
                 Event::User {
                     id: "c2".into(),
                     text: "<local-command-stdout>ok</local-command-stdout>".into(),
