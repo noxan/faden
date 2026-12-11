@@ -114,22 +114,22 @@ function Nav() {
                 </span>
                 {!c.archived && m.tree.workspaces.some((x: any) => x.id === c.workspace && !x.branch) && <span className="tried" title="Runs in the main checkout, not its own worktree: edits land directly in your repo">no worktree</span>}
                 {c.workspace && onMain(m.tree, c.workspace) && <span className="tried" title="Tried on main: the main checkout shows this chat's worktree">on main</span>}
-                {!c.busy && !(c.running && c.switching) && (
-                  <button
-                    className="rm"
-                    disabled={!m.up}
-                    aria-label={`${c.archived ? "restore" : "archive"} ${c.name || c.id}`}
-                    title={c.archived ? "Restore" : "Archive"}
-                    onClick={(ev) => {
-                      ev.stopPropagation();
-                      if (c.archived) return restore(m, c.id), setArchive(false);
-                      const q = `Archive "${c.name || c.id}"? It takes no more messages; a clean sub-agent worktree and its merged branch are removed.`;
-                      if (confirm(q)) send(m, { type: "archive", chat: c.id });
-                    }}
-                  >
-                    {c.archived ? "↺" : "×"}
-                  </button>
-                )}
+                <button
+                  className="rm"
+                  // Busy rows keep the (hidden) button so tags line up across rows.
+                  style={c.busy || (c.running && c.switching) ? { visibility: "hidden" } : undefined}
+                  disabled={!m.up}
+                  aria-label={`${c.archived ? "restore" : "archive"} ${c.name || c.id}`}
+                  title={c.archived ? "Restore" : "Archive"}
+                  onClick={(ev) => {
+                    ev.stopPropagation();
+                    if (c.archived) return restore(m, c.id), setArchive(false);
+                    const q = `Archive "${c.name || c.id}"? It takes no more messages; a clean sub-agent worktree and its merged branch are removed.`;
+                    if (confirm(q)) send(m, { type: "archive", chat: c.id });
+                  }}
+                >
+                  {c.archived ? "↺" : "×"}
+                </button>
               </div>
               {kids(c).map((k) => row(k, depth + 1))}
             </Fragment>;
