@@ -9,6 +9,7 @@ mod proto;
 #[cfg(feature = "iroh")]
 mod remote;
 mod tree;
+mod trial;
 
 use clap::{Parser, Subcommand};
 use proto::Harness;

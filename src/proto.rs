@@ -166,6 +166,11 @@ pub enum ClientMsg {
     Archive {
         chat: String,
     },
+    /// A worktree workspace: show its exact state on its project's main checkout (again, to
+    /// refresh). The project's main workspace: put main back as it was.
+    Try {
+        workspace: String,
+    },
     /// Keep a queued message from starting while a human edits it; `Edit` lets it go.
     /// Holds end with the connection, so a closed tab never blocks a chat.
     Hold {

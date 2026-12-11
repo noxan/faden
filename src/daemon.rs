@@ -3,6 +3,7 @@
 
 use crate::event::{Event, Todo, TodoOp};
 use crate::proto::{ChatInfo, ClientMsg, Harness, ServerMsg, Turn, Upload, sub_agent_line};
+use crate::trial;
 use crate::tree::{Tree, Workspace, git, git_of};
 use crate::{claude, codex};
 use anyhow::Context;
@@ -511,6 +512,9 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
             .err()
             .map(error),
         ClientMsg::Archive { chat } => Some(archive(d, &chat).map_or_else(error, |_| list(d))),
+        ClientMsg::Try { workspace } => {
+            Some(try_on_main(d, &workspace).map_or_else(error, |_| list(d)))
+        }
         ClientMsg::Unarchive { chat } => unarchive(d, &chat).err().map(error),
         ClientMsg::TakeOver { chat } => take_over(d, &chat).err().map(error),
         ClientMsg::Reveal { chat } => {
@@ -1171,6 +1175,7 @@ fn new_workspace(
             branch: Some(name.into()),
             path,
             parent_chat: None,
+            trial: None,
         });
         save_tree(d.port, &tree);
     }
@@ -1186,6 +1191,43 @@ fn new_workspace(
         None,
         false,
     )
+}
+
+/// `Try`: see `trial`. Saved and announced on success.
+// ponytail: git runs under the tree lock; a chat may start in main between the busy check and
+// the checkout.
+fn try_on_main(d: &Daemon, ws: &str) -> Result<(), String> {
+    let mut tree = d.tree.lock().unwrap();
+    let w = tree.workspace(ws).ok_or(format!("no workspace {ws}"))?.clone();
+    let mi = tree
+        .workspaces
+        .iter()
+        .position(|m| m.project == w.project && m.branch.is_none() && m.name == "main")
+        .ok_or("project has no main workspace")?;
+    let main = tree.workspaces[mi].clone();
+    if d.chats
+        .lock()
+        .unwrap()
+        .values()
+        .any(|c| c.info.workspace.as_deref() == Some(&main.id) && c.info.running && c.info.busy)
+    {
+        return Err("a chat is working in main; wait until it is idle".into());
+    }
+    if w.branch.is_none() {
+        let t = main.trial.as_ref().ok_or("nothing is being tried on main")?;
+        let note = trial::undo(&main.path, t)?;
+        tree.workspaces[mi].trial = None;
+        save_tree(d.port, &tree);
+        drop(tree);
+        let _ = d.changed.send(());
+        return note.map_or(Ok(()), Err);
+    }
+    let t = trial::try_on(&main.path, &w.path, &w.id, &w.name, main.trial)?;
+    tree.workspaces[mi].trial = Some(t);
+    save_tree(d.port, &tree);
+    drop(tree);
+    let _ = d.changed.send(());
+    Ok(())
 }
 
 /// Does `token` open `chat`'s MCP tools? Only that chat's own token does.
