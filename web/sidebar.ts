@@ -6,7 +6,7 @@
 export type Tree = { projects: any[]; workspaces: any[] };
 
 // A mirror Conductor no longer lists (closed, archived or done there) leaves the sidebar too.
-export const away = (c: any) => c.archived || (c.conductor && !c.running);
+export const away = (c: any) => c.archived || (c.conductor && !c.running && !c.handoff);
 
 // A workspace's "try on main" menu: a worktree tries; the tried one undoes, and so does main
 // while it shows one (the daemon refreshes a try by itself when a turn ends).

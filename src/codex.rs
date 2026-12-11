@@ -513,8 +513,10 @@ const SANDBOX: &str = "danger-full-access";
 const APPROVAL: &str = "never";
 
 /// Run a Codex session: one app-server, one thread, one turn per message from `inbox`.
+#[allow(clippy::too_many_arguments)]
 pub async fn run<F: Future<Output = bool>>(
     session: Option<String>,
+    fork: bool,
     model: Option<String>,
     cwd: PathBuf,
     mcp_url: String,
@@ -553,6 +555,15 @@ pub async fn run<F: Future<Output = bool>>(
 
     let config = json!({"mcp_servers": {"faden": {"url": mcp_url}}});
     let thread = match &session {
+        Some(id) if fork => {
+            rpc.call(
+                "thread/fork",
+                json!({"threadId": id, "cwd": cwd, "model": model, "sandbox": SANDBOX, "approvalPolicy": APPROVAL, "config": config, "excludeTurns": true}),
+                emit,
+                ask,
+            )
+            .await?
+        }
         Some(id) => {
             rpc.call(
                 "thread/resume",

@@ -394,8 +394,7 @@ async fn connection(mut socket: WebSocket, d: Daemon) {
                                 _ => None,
                             };
                             let is_hold = matches!(msg, ClientMsg::Hold { .. });
-                            // Ending a terminal takes seconds. Waiting here makes this client's
-                            // next message (its subscribe to the taken-over chat) come after.
+                            // Wait for the old terminal runner to stop before starting ours.
                             let ended = match &msg {
                                 ClientMsg::TakeOver { chat, force: true } => {
                                     end_terminal(&d, chat).await
@@ -565,7 +564,24 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
         }
         ClientMsg::Unarchive { chat } => unarchive(d, &chat).err().map(error),
         // `force` was handled in `connection`, before this.
-        ClientMsg::TakeOver { chat, .. } => take_over(d, &chat).err().map(error),
+        ClientMsg::TakeOver { chat, .. } => take_over(d, &chat, false).err().map(error),
+        ClientMsg::ForkConductor { chat } => Some(match fork_conductor(d, &chat) {
+            Ok(chat) => ServerMsg::Created { chat },
+            Err(message) => error(message),
+        }),
+        ClientMsg::ConductorHandoff {
+            chat,
+            cancel,
+            reveal,
+        } => {
+            if let Err(message) = conductor_handoff(d, &chat, cancel) {
+                return Some(error(message));
+            }
+            if reveal && !cancel {
+                return handle(d, ClientMsg::Reveal { chat }, out);
+            }
+            None
+        }
         ClientMsg::Reveal { chat } => {
             let info = d.chats.lock().unwrap().get(&chat).map(|c| c.info.clone());
             match info {
@@ -693,6 +709,7 @@ fn create(
         name,
         harness,
         session,
+        fork_from: None,
         model,
         permission_mode,
         cwd,
@@ -705,19 +722,66 @@ fn create(
         auto_name,
         watch,
         conductor: false,
+        handoff: false,
         todos: vec![],
         commands: vec![],
     };
-    start(d, info, true)
+    start(d, info, Start::New)
 }
 
-/// Start a chat's harness. `check` marks a new chat: the sub-agent limits apply and it joins
-/// the saved list (a restored chat is already on it).
-fn start(d: &Daemon, info: ChatInfo, check: bool) -> Result<ChatInfo, String> {
+#[derive(Clone, Copy)]
+enum Start {
+    New,
+    Restore,
+    Follow { conductor: bool },
+    TakeOver { handoff: bool },
+}
+
+fn start(d: &Daemon, mut info: ChatInfo, mode: Start) -> Result<ChatInfo, String> {
+    // Both discovery and clients can transition a stopped mirror. Hold the lock from the
+    // eligibility check through replacement so neither can start over the other's harness.
+    let mut replacing = matches!(mode, Start::Follow { .. } | Start::TakeOver { .. })
+        .then(|| d.chats.lock().unwrap());
+    let mut previous_live = None;
+    let mut previous_log = None;
+    if let Some(chats) = &replacing {
+        let current = chats.get(&info.id).ok_or(format!("no chat {}", info.id))?;
+        info = current.info.clone();
+        if !info.watch || info.archived {
+            return Ok(info);
+        }
+        match mode {
+            Start::Follow { conductor } if !info.running => info.conductor = conductor,
+            Start::Follow { .. } => return Ok(info),
+            Start::TakeOver { handoff } => {
+                if handoff && !info.handoff {
+                    return Ok(info);
+                }
+                if info.running {
+                    return Err(format!(
+                        "chat {} is still open in its terminal or Conductor; close it there first",
+                        info.id
+                    ));
+                }
+                if !info.cwd.is_dir() {
+                    return Err(format!("folder {} is gone", info.cwd.display()));
+                }
+                info.watch = false;
+                info.conductor = false;
+                info.handoff = false;
+                info.waiting = false;
+                previous_live = Some((current.live.clone(), current.log.len()));
+                previous_log = Some(current.log.clone());
+            }
+            _ => unreachable!(),
+        }
+        info.running = true;
+    }
     let ChatInfo {
         id,
         harness,
         session,
+        fork_from,
         model,
         permission_mode,
         cwd,
@@ -732,11 +796,11 @@ fn start(d: &Daemon, info: ChatInfo, check: bool) -> Result<ChatInfo, String> {
     }
     let saved = match info.watch {
         true => Some(vec![]),
-        false => load_log(&events),
+        false => previous_log.or_else(|| load_log(&events)),
     };
     let mut log = saved.unwrap_or_else(|| {
         // No log yet: a resumed chat starts with the session's past turns.
-        let mut log = match &session {
+        let mut log = match session.as_ref().or(fork_from.as_ref()) {
             Some(s) => match harness {
                 Harness::Claude => claude::history(s),
                 Harness::Codex => codex::history(s),
@@ -808,7 +872,9 @@ fn start(d: &Daemon, info: ChatInfo, check: bool) -> Result<ChatInfo, String> {
         }
     }
     let wake = Arc::new(tokio::sync::Notify::new());
-    let (live, _) = broadcast::channel(256);
+    let live = previous_live
+        .as_ref()
+        .map_or_else(|| broadcast::channel(256).0, |(live, _)| live.clone());
     let chat = Chat {
         info: info.clone(),
         log,
@@ -822,14 +888,19 @@ fn start(d: &Daemon, info: ChatInfo, check: bool) -> Result<ChatInfo, String> {
     let token = chat.token.clone();
     {
         // Check and insert under one lock, so two spawns at once can't both pass the limit.
-        let mut chats = d.chats.lock().unwrap();
-        if let (Some(p), true) = (&parent, check) {
+        let mut chats = replacing.take().unwrap_or_else(|| d.chats.lock().unwrap());
+        if let (Some(p), Start::New) = (&parent, mode) {
             let infos: HashMap<&str, &ChatInfo> =
                 chats.iter().map(|(k, c)| (k.as_str(), &c.info)).collect();
             check_spawn(&infos, p, harness, &d.settings)?;
         }
+        if let Some((live, previous_len)) = previous_live {
+            for (index, event) in chat.log.iter().enumerate().skip(previous_len) {
+                let _ = live.send((index as u64 + 1, event.clone()));
+            }
+        }
         chats.insert(id.clone(), chat);
-        if check {
+        if !matches!(mode, Start::Restore) {
             save(d.port, &chats);
         }
         let _ = d.changed.send(());
@@ -884,7 +955,8 @@ fn start(d: &Daemon, info: ChatInfo, check: bool) -> Result<ChatInfo, String> {
             _ if !cwd.is_dir() => Err(anyhow::anyhow!("folder {} is gone", cwd.display())),
             Harness::Claude => {
                 claude::run(
-                    session,
+                    session.or_else(|| fork_from.clone()),
+                    fork_from.is_some(),
                     model,
                     permission_mode,
                     cwd,
@@ -895,7 +967,19 @@ fn start(d: &Daemon, info: ChatInfo, check: bool) -> Result<ChatInfo, String> {
                 )
                 .await
             }
-            Harness::Codex => codex::run(session, model, cwd, mcp, inbox_rx, emit, ask).await,
+            Harness::Codex => {
+                codex::run(
+                    session.or_else(|| fork_from.clone()),
+                    fork_from.is_some(),
+                    model,
+                    cwd,
+                    mcp,
+                    inbox_rx,
+                    emit,
+                    ask,
+                )
+                .await
+            }
         };
         // ponytail: a dead harness stays dead; restart with resume comes with persistence.
         let error = res.err().map(|e| format!("{e:#}"));
@@ -1730,6 +1814,7 @@ fn record(d: &Daemon, chat: &str, event: Event) {
         Event::SessionStarted { session_id } => {
             if c.info.session.as_ref() != Some(session_id) {
                 c.info.session = Some(session_id.clone());
+                c.info.fork_from = None;
                 save_list = true;
             }
         }
@@ -1795,6 +1880,7 @@ fn archive(d: &Daemon, chat: &str) -> Result<(), String> {
             return Err(format!("chat {chat} is working; wait until it is idle"));
         }
         c.info.archived = true;
+        c.info.handoff = false;
         c.gate.closed = true;
         c.wake.notify_one();
         let cwd = c.info.cwd.clone();
@@ -1894,8 +1980,6 @@ fn detach_chat(d: &Daemon, chat: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Start the chat afresh from its saved log; subscribers of the old entry must subscribe again.
-/// Only once its terminal has closed: two harnesses on one session would trample each other.
 /// End the terminal `claude` of a mirrored session and wait until its mirror stops, so the chat
 /// can be taken over. A closed terminal is fine; Conductor sessions are refused.
 async fn end_terminal(d: &Daemon, chat: &str) -> Result<(), String> {
@@ -1951,29 +2035,60 @@ async fn end_terminal(d: &Daemon, chat: &str) -> Result<(), String> {
     ))
 }
 
-fn take_over(d: &Daemon, chat: &str) -> Result<(), String> {
-    let mut info = {
-        let chats = d.chats.lock().unwrap();
-        chats
-            .get(chat)
-            .ok_or(format!("no chat {chat}"))?
-            .info
-            .clone()
-    };
-    if !info.watch {
-        return Ok(());
+fn chat_info(d: &Daemon, chat: &str) -> Result<ChatInfo, String> {
+    d.chats
+        .lock()
+        .unwrap()
+        .get(chat)
+        .map(|c| c.info.clone())
+        .ok_or_else(|| format!("no chat {chat}"))
+}
+
+fn fork_conductor(d: &Daemon, chat: &str) -> Result<ChatInfo, String> {
+    let mut info = chat_info(d, chat)?;
+    if !info.watch || !info.conductor || !info.running || info.archived {
+        return Err(format!("chat {chat} is not open in Conductor"));
     }
-    if info.running {
-        return Err(format!(
-            "chat {chat} is still open in its terminal or Conductor; close it there first"
-        ));
+    if !info.cwd.is_dir() {
+        return Err(format!("folder {} is gone", info.cwd.display()));
     }
+    let session = info.session.take().ok_or("no Conductor session id")?;
+    // Fail before creating a new chat if the harness history isn't available locally.
+    match info.harness {
+        Harness::Claude => claude::transcript(&session),
+        Harness::Codex => codex::rollout(&session),
+    }
+    .map_err(|e| format!("cannot fork chat {chat}: {e:#}"))?;
+    info.id = random_hex(4);
+    info.name = format!("{} (fork)", info.name);
+    info.fork_from = Some(session);
+    info.parent = None;
     info.watch = false;
-    info.conductor = false; // faden runs it now: its state comes from its own events
-    info.archived = false;
-    info.running = true;
-    start(d, info, false)?;
-    save(d.port, &d.chats.lock().unwrap());
+    info.conductor = false;
+    info.handoff = false;
+    info.busy = false;
+    info.waiting = false;
+    info.auto_name = false;
+    info.todos.clear();
+    info.commands.clear();
+    start(d, info, Start::New)
+}
+
+fn conductor_handoff(d: &Daemon, chat: &str, cancel: bool) -> Result<(), String> {
+    let mut chats = d.chats.lock().unwrap();
+    let info = &mut chats.get_mut(chat).ok_or(format!("no chat {chat}"))?.info;
+    if !info.watch || !info.conductor || info.archived || info.session.is_none() {
+        return Err(format!("chat {chat} is not a Conductor mirror"));
+    }
+    info.handoff = !cancel;
+    save(d.port, &chats);
+    let _ = d.changed.send(());
+    Ok(())
+}
+
+/// Keep the same log and subscriptions after the mirror's runner stops.
+fn take_over(d: &Daemon, chat: &str, handoff: bool) -> Result<(), String> {
+    start(d, chat_info(d, chat)?, Start::TakeOver { handoff })?;
     Ok(())
 }
 
@@ -1991,7 +2106,7 @@ fn unarchive(d: &Daemon, chat: &str) -> Result<(), String> {
     }
     info.archived = false;
     info.running = true;
-    start(d, info, false)?;
+    start(d, info, Start::Restore)?;
     save(d.port, &d.chats.lock().unwrap());
     Ok(())
 }
@@ -2106,8 +2221,7 @@ fn restore(d: &Daemon) -> anyhow::Result<()> {
     // it from the sidebar. A harness that can't start leaves it listed as stopped.
     for info in infos {
         let id = info.id.clone();
-        // `start` without `check` has nothing to refuse; keep the line in case that changes.
-        if let Err(e) = start(d, revive(info), false) {
+        if let Err(e) = start(d, revive(info), Start::Restore) {
             eprintln!("faden: chat {id} not restored: {e}");
         }
     }
@@ -2118,14 +2232,36 @@ fn restore(d: &Daemon) -> anyhow::Result<()> {
 /// Mirror every Claude Code or Codex session open in a terminal here, read-only, while it stays open.
 async fn discover(d: Daemon) {
     loop {
-        let open = tokio::task::spawn_blocking(|| {
+        let pending: Vec<_> = d
+            .chats
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|c| c.info.handoff && !c.info.running && !c.info.archived)
+            .filter_map(|c| Some((c.info.id.clone(), c.info.session.clone()?)))
+            .collect();
+        let sessions: Vec<_> = pending.iter().map(|(_, session)| session.clone()).collect();
+        let (open, closed) = tokio::task::spawn_blocking(move || {
             let mut open = claude::terminals();
             open.extend(codex::terminals());
             open.extend(crate::conductor::sessions());
-            open
+            let closed = crate::conductor::closed_sessions(&sessions).unwrap_or_else(|e| {
+                eprintln!("faden: {e:#}");
+                Default::default()
+            });
+            (open, closed)
         })
         .await
         .unwrap_or_default();
+        for (chat, session) in pending {
+            if closed.contains(&session)
+                && !open.iter().any(|t| t.session == session)
+                && let Err(message) = take_over(&d, &chat, true)
+            {
+                let _ = conductor_handoff(&d, &chat, true);
+                record(&d, &chat, Event::Error { message });
+            }
+        }
         for t in &open {
             let known = {
                 let chats = d.chats.lock().unwrap();
@@ -2138,10 +2274,14 @@ async fn discover(d: Daemon) {
                 // Not a mirror (faden runs it), archived by a human, or already followed.
                 Some(info) if !info.watch || info.archived || info.running => Ok(()),
                 // Its terminal resumed it: follow again.
-                Some(mut info) => {
-                    info.running = true;
-                    start(&d, info, false).map(|_| save(d.port, &d.chats.lock().unwrap()))
-                }
+                Some(info) => start(
+                    &d,
+                    info,
+                    Start::Follow {
+                        conductor: t.conductor,
+                    },
+                )
+                .map(|_| ()),
                 None => create(
                     &d,
                     t.harness,
@@ -2553,6 +2693,8 @@ mod tests {
             auto_name: false,
             watch: false,
             conductor: false,
+            handoff: false,
+            fork_from: None,
             todos: vec![],
             commands: vec![],
         }
@@ -2715,11 +2857,11 @@ mod tests {
             },
         );
         assert!(
-            take_over(&d, "w")
+            take_over(&d, "w", false)
                 .unwrap_err()
                 .contains("close it there first")
         );
-        assert!(take_over(&d, "nope").is_err());
+        assert!(take_over(&d, "nope", false).is_err());
     }
 
     #[test]

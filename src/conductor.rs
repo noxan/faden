@@ -25,12 +25,14 @@ const QUERY: &str = "select s.claude_session_id as session, s.agent_type as agen
     where w.state = 'ready' and s.agent_type in ('claude', 'codex') and s.claude_session_id is not null
     and s.closed_at is null and coalesce(s.is_hidden, 0) = 0";
 
+fn database() -> Option<PathBuf> {
+    std::env::home_dir()
+        .map(|h| h.join("Library/Application Support/com.conductor.app/conductor.db"))
+}
+
 /// Conductor's open sessions (a Codex thread id sits in `claude_session_id` too); none if it isn't installed.
 pub fn sessions() -> Vec<Terminal> {
-    let Some(db) = std::env::home_dir()
-        .map(|h| h.join("Library/Application Support/com.conductor.app/conductor.db"))
-        .filter(|db| db.is_file())
-    else {
+    let Some(db) = database().filter(|db| db.is_file()) else {
         return vec![];
     };
     // The sqlite3 CLI (part of macOS), read-only: no new dependency, and Conductor keeps writing.
@@ -55,6 +57,39 @@ pub fn sessions() -> Vec<Terminal> {
             vec![]
         }
     }
+}
+
+/// Positive confirmation of closure. A chat can disappear from the sidebar without closing.
+pub fn closed_sessions(ids: &[String]) -> anyhow::Result<HashSet<String>> {
+    if ids.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let ids = ids
+        .iter()
+        .map(|id| {
+            check_session_id(id)?;
+            Ok(format!("'{id}'"))
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?
+        .join(",");
+    let db = database().ok_or_else(|| anyhow::anyhow!("no home directory"))?;
+    let out = std::process::Command::new("sqlite3")
+        .arg("-readonly")
+        .arg(&db)
+        .arg(format!(
+            "select claude_session_id from sessions where claude_session_id in ({ids})
+             group by claude_session_id having count(*) = count(closed_at)"
+        ))
+        .output()?;
+    anyhow::ensure!(
+        out.status.success(),
+        "cannot check for closed Conductor chats: {}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
+    Ok(String::from_utf8(out.stdout)?
+        .lines()
+        .map(str::to_owned)
+        .collect())
 }
 
 /// `sqlite3 -json` rows; it prints nothing at all for no rows. Like the agent tree, a session in a
@@ -116,9 +151,7 @@ fn parse(json: &str) -> Vec<Terminal> {
 pub fn reveal(session: &str) -> anyhow::Result<()> {
     // Also keeps the id safe to put in the query below.
     check_session_id(session)?;
-    let db = std::env::home_dir()
-        .map(|h| h.join("Library/Application Support/com.conductor.app/conductor.db"))
-        .ok_or_else(|| anyhow::anyhow!("no home directory"))?;
+    let db = database().ok_or_else(|| anyhow::anyhow!("no home directory"))?;
     let out = std::process::Command::new("sqlite3")
         .arg("-readonly")
         .arg("-separator")
