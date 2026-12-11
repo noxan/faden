@@ -14,12 +14,14 @@ export const ORDER: Todo["status"][] = ["open", "running", "waiting", "done"];
 export const nextStatus = (s: Todo["status"]) => ORDER[(ORDER.indexOf(s) + 1) % ORDER.length];
 
 // The chat's todo list, each of an item's `agents` linked to its sub-agent row when it names one
-// (by id, or by name, preferring a live one: rows list archived last). `needs` is the first of
-// them that needs a human. `others` are the rows no item names.
+// (by id, or by name, preferring a live one: rows list archived last), active ones first.
+// `needs` is the first of them that needs a human. `others` are the rows no item names.
 export function todoRows(todos: Todo[], rows: ReturnType<typeof board>, list: any[]) {
   const find = (a: string) => rows.find((r) => r.id === a) ?? rows.find((r) => label(list.find((c) => c.id === r.id)) === a);
   const items = todos.map((t) => {
-    const who = (t.agents ?? []).map((name) => ({ name, sub: find(name) }));
+    // The active (non-archived) agent first; the rest keep the agent's order.
+    const active = (a: { sub?: { state: string } }) => (a.sub && a.sub.state !== "archived" ? 0 : 1);
+    const who = (t.agents ?? []).map((name) => ({ name, sub: find(name) })).sort((a, b) => active(a) - active(b));
     return { ...t, who, needs: who.find((a) => a.sub?.attention)?.sub };
   });
   return { items, others: rows.filter((r) => !items.some((t) => t.who.some((a) => a.sub === r))) };

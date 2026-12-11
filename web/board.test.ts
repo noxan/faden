@@ -59,6 +59,16 @@ test("a todo with several agents links each, and needs you if any does", () => {
   expect(todoOf(list[1], [{ id: "p", todos }, ...list])?.title).toBe("WP5 transport");
 });
 
+test("a task's active agent shows first", () => {
+  const list = [
+    { id: "t", name: "transport-choice", parent: "p", archived: true },
+    { id: "i", name: "iroh-browser-spike", parent: "p", running: true },
+  ];
+  const todos = [{ title: "WP5 transport", status: "running" as const, agents: ["transport-choice", "iroh-browser-spike"] }];
+  const { items } = todoRows(todos, board([], list, "p"), list);
+  expect(items[0].who.map((a) => a.name)).toEqual(["iroh-browser-spike", "transport-choice"]);
+});
+
 test("a status click cycles through all four", () => {
   expect([nextStatus("open"), nextStatus("running"), nextStatus("waiting"), nextStatus("done")]).toEqual(["running", "waiting", "done", "open"]);
 });
