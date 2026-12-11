@@ -1,7 +1,8 @@
-// The sidebar's shape: project → workspace → top-level chats, plus loose chats (outside any repo).
-// The chat tree is built over the whole view first, so a sub-agent always shows under its
-// parent chat, whatever workspace it works in; only a chat whose parent is in the other view
-// (live vs archived) or gone is top-level.
+// The sidebar's shape: project → its workspaces' top-level chats, plus loose chats (outside
+// any repo). Chats are what a human works on: a workspace shows as a header only when several
+// top-level chats share it. The chat tree is built over the whole view first, so a sub-agent
+// always shows under its parent chat, whatever workspace it works in; only a chat whose parent
+// is in the other view (live vs archived) or gone is top-level.
 export type Tree = { projects: any[]; workspaces: any[] };
 
 // A mirror Conductor no longer lists (closed, archived or done there) leaves the sidebar too.
@@ -30,10 +31,10 @@ export function sidebar(list: any[], tree: Tree, archive: boolean) {
       workspaces: tree.workspaces
         .filter((w) => w.project === p.id)
         .map((w) => ({ w, roots: roots.filter((c) => c.workspace === w.id) }))
-        // Live view: every workspace a human made, empty or not, to start chats in.
-        .filter((x) => x.roots.length || (!archive && !x.w.parent_chat)),
+        .filter((x) => x.roots.length),
     }))
-    .filter((x) => x.workspaces.length);
+    // Live view: every project, empty or not, to start chats in.
+    .filter((x) => x.workspaces.length || !archive);
   const shown = new Set(projects.flatMap((x) => x.workspaces.flatMap((w) => w.roots)));
   return { projects, loose: roots.filter((c) => !shown.has(c)), kids };
 }
