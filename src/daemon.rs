@@ -1648,8 +1648,8 @@ pub fn state_dir(port: u16) -> PathBuf {
 }
 
 /// Retire an idle chat: it stays listed with its log. Closing the gate ends the runner,
-/// which kills the harness. A sub-agent's worktree goes if it is clean, and its branch if
-/// merged; otherwise both stay for a human to look at.
+/// which kills the harness. A worktree under `~/.faden/workspaces` goes with its last chat if
+/// it is clean, and its branch if merged; otherwise both stay for a human to look at.
 fn archive(d: &Daemon, chat: &str) -> Result<(), String> {
     let cwd = {
         let mut chats = d.chats.lock().unwrap();
@@ -1660,13 +1660,13 @@ fn archive(d: &Daemon, chat: &str) -> Result<(), String> {
         c.info.archived = true;
         c.gate.closed = true;
         c.wake.notify_one();
-        let (cwd, sub) = (c.info.cwd.clone(), c.info.parent.is_some());
+        let cwd = c.info.cwd.clone();
         save(d.port, &chats);
-        // A human's workspace, or one another chat still works in, keeps its folder.
+        // A folder another chat still works in is kept.
         let shared = chats
             .values()
             .any(|o| !o.info.archived && o.info.cwd == cwd);
-        if !sub || shared {
+        if shared {
             drop(chats);
             let _ = d.changed.send(());
             return Ok(());
@@ -1702,6 +1702,28 @@ fn archive(d: &Daemon, chat: &str) -> Result<(), String> {
                 .args(["branch", "-d", &branch])
                 .output();
         }
+    }
+    // Forget the workspace record if its folder went.
+    let mut tree = d.tree.lock().unwrap();
+    let before = tree.clone();
+    let mut infos: Vec<ChatInfo> = d
+        .chats
+        .lock()
+        .unwrap()
+        .values()
+        .map(|c| c.info.clone())
+        .collect();
+    tree.prune(&mut infos, |p| p.is_dir());
+    if *tree != before {
+        save_tree(d.port, &tree); // before chats.json: no saved chat names a missing record
+        let mut chats = d.chats.lock().unwrap();
+        for i in infos {
+            if let Some(c) = chats.get_mut(&i.id) {
+                c.info.workspace = i.workspace;
+            }
+        }
+        save(d.port, &chats);
+        let _ = d.changed.send(());
     }
     Ok(())
 }
@@ -1904,6 +1926,7 @@ fn restore(d: &Daemon) -> anyhow::Result<()> {
     {
         let mut tree = d.tree.lock().unwrap();
         let before = tree.clone();
+        tree.prune(&mut infos, |p| p.is_dir());
         tree.migrate(&mut infos, git_of, &mut || random_hex(4));
         if *tree != before {
             save_tree(d.port, &tree); // before chats.json: no saved chat names a missing record
