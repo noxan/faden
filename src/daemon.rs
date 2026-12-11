@@ -2242,6 +2242,7 @@ mod tests {
             settings: Default::default(),
             port: 0,
             changed: broadcast::channel(1).0,
+            usage: Default::default(),
         };
         let mut mirror = info("c", None, true);
         (mirror.watch, mirror.conductor) = (true, true);
