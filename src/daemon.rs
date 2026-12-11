@@ -555,7 +555,7 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
                     tokio::task::spawn_blocking(move || {
                         let res = match i.conductor {
                             true => crate::conductor::reveal(),
-                            false => claude::reveal(&session, &i.cwd),
+                            false => claude::reveal(i.harness, &session, &i.cwd),
                         };
                         if let Err(e) = res {
                             let _ = out.send(error(format!("{e:#}")));
@@ -636,8 +636,8 @@ fn create(
     parent: Option<String>,
     watch: bool,
 ) -> Result<ChatInfo, String> {
-    if watch && (!matches!(harness, Harness::Claude) || session.is_none()) {
-        return Err("watch needs a claude session".into());
+    if watch && session.is_none() {
+        return Err("watch needs a session".into());
     }
     let cwd = match &workspace {
         Some(w) => d
@@ -836,7 +836,27 @@ fn start(d: &Daemon, info: ChatInfo, check: bool) -> Result<ChatInfo, String> {
         // Spawning in a missing folder fails as "No such file", which reads like a missing harness.
         let res = match harness {
             _ if watch => {
-                claude::mirror(session.as_deref().unwrap_or_default(), inbox_rx, emit).await
+                let s = session.unwrap_or_default();
+                match harness {
+                    Harness::Claude => {
+                        claude::mirror(
+                            || claude::transcript(&s).ok(),
+                            claude::history_from,
+                            inbox_rx,
+                            emit,
+                        )
+                        .await
+                    }
+                    Harness::Codex => {
+                        claude::mirror(
+                            || codex::rollout(&s).ok(),
+                            codex::history_from,
+                            inbox_rx,
+                            emit,
+                        )
+                        .await
+                    }
+                }
             }
             _ if !cwd.is_dir() => Err(anyhow::anyhow!("folder {} is gone", cwd.display())),
             Harness::Claude => {
@@ -1747,23 +1767,27 @@ async fn end_terminal(d: &Daemon, chat: &str) -> Result<(), String> {
         ));
     }
     let session = info.session.unwrap_or_default();
+    let harness = info.harness;
     let pid = tokio::task::spawn_blocking(move || {
-        claude::terminals()
-            .into_iter()
-            .find(|t| t.session == session)
-            .map(|t| t.pid)
+        match harness {
+            Harness::Claude => claude::terminals(),
+            Harness::Codex => codex::terminals(),
+        }
+        .into_iter()
+        .find(|t| t.session == session)
+        .map(|t| t.pid)
     })
     .await
     .ok()
     .flatten();
     if let Some(pid) = pid {
-        // SIGTERM: claude saves its transcript and exits; the terminal itself stays open.
+        // SIGTERM: the CLI saves its transcript and exits; the terminal itself stays open.
         let ok = std::process::Command::new("kill")
             .arg(pid.to_string())
             .status()
             .is_ok_and(|s| s.success());
         if !ok {
-            return Err(format!("cannot end claude (pid {pid}) in its terminal"));
+            return Err(format!("cannot end the terminal session (pid {pid})"));
         }
     }
     // `discover` sees the process gone within a scan and stops the mirror.
@@ -1948,11 +1972,12 @@ fn restore(d: &Daemon) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Mirror every Claude Code session open in a terminal here, read-only, while it stays open.
+/// Mirror every Claude Code or Codex session open in a terminal here, read-only, while it stays open.
 async fn discover(d: Daemon) {
     loop {
         let open = tokio::task::spawn_blocking(|| {
             let mut open = claude::terminals();
+            open.extend(codex::terminals());
             open.extend(crate::conductor::sessions());
             open
         })
@@ -1976,7 +2001,7 @@ async fn discover(d: Daemon) {
                 }
                 None => create(
                     &d,
-                    Harness::Claude,
+                    t.harness,
                     t.name.clone(),
                     Some(t.session.clone()),
                     None,

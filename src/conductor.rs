@@ -1,14 +1,15 @@
-//! Conductor (conductor.build): the Claude sessions of its open workspaces, from its database.
+//! Conductor (conductor.build): the Claude and Codex sessions of its open workspaces, from its database.
 
 use crate::claude::{Terminal, check_session_id};
+use crate::proto::Harness;
 use serde_json::Value;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-/// What Conductor's sidebar shows: Claude sessions not closed or hidden, in workspaces not
+/// What Conductor's sidebar shows: Claude and Codex sessions not closed or hidden, in workspaces not
 /// archived. State and parent are read as Conductor's own sidebar and the agent tree read them:
 /// a session's parent is the one that started it, or else the one that started its workspace.
-const QUERY: &str = "select s.claude_session_id as session, w.workspace_path as cwd, s.title as name,
+const QUERY: &str = "select s.claude_session_id as session, s.agent_type as agent, w.workspace_path as cwd, s.title as name,
     (select p.claude_session_id from sessions p
         where p.id = coalesce(s.created_by_session_id, w.created_by_session_id)) as parent,
     -- waiting: a turn ended with background tasks still running
@@ -21,10 +22,10 @@ const QUERY: &str = "select s.claude_session_id as session, w.workspace_path as 
     coalesce(w.manual_status, w.derived_status) in ('done', 'canceled') as done
     from sessions s join workspaces w on s.workspace_id = w.id
     left join session_state st on st.session_id = s.id
-    where w.state = 'ready' and s.agent_type = 'claude' and s.claude_session_id is not null
+    where w.state = 'ready' and s.agent_type in ('claude', 'codex') and s.claude_session_id is not null
     and s.closed_at is null and coalesce(s.is_hidden, 0) = 0";
 
-/// Conductor's open Claude sessions; none if it isn't installed.
+/// Conductor's open sessions (a Codex thread id sits in `claude_session_id` too); none if it isn't installed.
 pub fn sessions() -> Vec<Terminal> {
     let Some(db) = std::env::home_dir()
         .map(|h| h.join("Library/Application Support/com.conductor.app/conductor.db"))
@@ -67,6 +68,10 @@ fn parse(json: &str) -> Vec<Terminal> {
             // Ids end up in file names; the database is another app's to write.
             check_session_id(session).ok()?;
             Some(Terminal {
+                harness: match r["agent"].as_str() {
+                    Some("codex") => Harness::Codex,
+                    _ => Harness::Claude,
+                },
                 session: session.into(),
                 cwd: PathBuf::from(r["cwd"].as_str()?),
                 name: r["name"].as_str().unwrap_or_default().into(),
@@ -125,7 +130,7 @@ mod tests {
     #[test]
     fn rows_to_sessions() {
         assert!(parse("").is_empty());
-        let rows = r#"[{"session":"a-1","cwd":"/w/x","name":"Fix it","parent":"p-1","busy":1,"waiting":0},
+        let rows = r#"[{"session":"a-1","agent":"codex","cwd":"/w/x","name":"Fix it","parent":"p-1","busy":1,"waiting":0},
             {"session":"../evil","cwd":"/w/y","name":"bad"},
             {"session":null,"cwd":"/w/z","name":"none"}]"#;
         let s = parse(rows);
@@ -135,6 +140,7 @@ mod tests {
             ("a-1", "Fix it")
         );
         assert!(s[0].conductor && s[0].busy && !s[0].waiting);
+        assert!(matches!(s[0].harness, Harness::Codex));
         assert_eq!(s[0].parent.as_deref(), Some("p-1"));
     }
 

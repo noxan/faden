@@ -5,7 +5,7 @@
 //! - notifications: `{method, params}` without an id (the event stream);
 //! - server requests: `{id, method, params}`, e.g. asking us to approve a command.
 
-use crate::claude::{check_session_id, tool_output};
+use crate::claude::{Terminal, check_session_id, tool_output};
 use crate::daemon::Inbox;
 use crate::event::{Event, Usage, Window};
 use crate::proto::Harness;
@@ -130,13 +130,142 @@ fn str_of(v: &Value) -> String {
 
 /// The rollout of an existing thread, as events: what a resumed chat starts with.
 pub fn history(thread_id: &str) -> anyhow::Result<Vec<Event>> {
+    Ok(history_from(&std::fs::read_to_string(rollout(thread_id)?)?))
+}
+
+/// `~/.codex/sessions/YYYY/MM/DD/rollout-<time>-<thread>.jsonl`.
+pub fn rollout(thread_id: &str) -> anyhow::Result<PathBuf> {
     check_session_id(thread_id)?;
     let sessions = std::env::home_dir()
         .context("no home dir")?
         .join(".codex/sessions");
-    let path = find_rollout(&sessions, &format!("-{thread_id}.jsonl"))
-        .with_context(|| format!("no rollout for session {thread_id}"))?;
-    Ok(history_from(&std::fs::read_to_string(path)?))
+    find_rollout(&sessions, &format!("-{thread_id}.jsonl"))
+        .with_context(|| format!("no rollout for session {thread_id}"))
+}
+
+/// A Codex TUI in a terminal here. Its thread runs in a shared app-server, so the process says
+/// nothing of the thread: pair it by cwd with the newest `codex-tui` thread in Codex's state
+/// database (read-only, via the sqlite3 CLI as Conductor's is). The ChatGPT app's threads are not
+/// mirrored: its app-server outlives its windows, so nothing tells an open thread from a closed one.
+// shortcut: two TUIs in one folder can't be told apart (nor a `codex resume` of a thread another
+// app created): both are skipped. Match by the TUI's open files if Codex ever exposes them.
+pub fn terminals() -> Vec<Terminal> {
+    let Some(db) = std::env::home_dir()
+        .map(|h| h.join(".codex/state_5.sqlite"))
+        .filter(|db| db.is_file())
+    else {
+        return vec![];
+    };
+    let mut procs = tuis(&output("ps", &["-axo", "pid=,tty=,etime=,command="]));
+    if procs.is_empty() {
+        return vec![];
+    }
+    let pids: Vec<_> = procs.iter().map(|p| p.pid.to_string()).collect();
+    let lsof = output("lsof", &["-a", "-d", "cwd", "-Fn", "-p", &pids.join(",")]);
+    let cwds = cwds(&lsof);
+    for p in &mut procs {
+        p.cwd = cwds.get(&p.pid).cloned().unwrap_or_default();
+    }
+    let query = "select id, cwd, coalesce(nullif(name, ''), title) as name, updated_at as updated \
+        from threads where originator = 'codex-tui' and archived = 0 order by updated_at desc";
+    let db = db.to_string_lossy();
+    let threads = output("sqlite3", &["-readonly", "-json", &db, query]);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    pair(&procs, &threads, now)
+}
+
+fn output(cmd: &str, args: &[&str]) -> String {
+    std::process::Command::new(cmd)
+        .args(args)
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default()
+}
+
+struct Tui {
+    pid: u32,
+    /// Seconds since it started.
+    age: u64,
+    cwd: PathBuf,
+}
+
+/// `ps -axo pid=,tty=,etime=,command=`: the `codex` processes with a terminal that aren't a
+/// subcommand (`exec`, the app-server, …), which a human doesn't type into.
+// shortcut: a prompt that is the word `exec` hides its TUI; parse codex's flags if it matters.
+fn tuis(ps: &str) -> Vec<Tui> {
+    const SUBCOMMANDS: [&str; 5] = ["exec", "app-server", "exec-server", "mcp-server", "review"];
+    ps.lines()
+        .filter_map(|line| {
+            let mut f = line.split_whitespace();
+            let (pid, tty, etime) = (f.next()?, f.next()?, f.next()?);
+            let exe = f.next()?;
+            let tui = tty != "??"
+                && exe.rsplit('/').next() == Some("codex")
+                && !f.any(|a| SUBCOMMANDS.contains(&a));
+            tui.then_some(())?;
+            Some(Tui {
+                pid: pid.parse().ok()?,
+                age: age(etime)?,
+                cwd: PathBuf::new(),
+            })
+        })
+        .collect()
+}
+
+/// `ps` etime: `[[dd-]hh:]mm:ss`.
+fn age(etime: &str) -> Option<u64> {
+    let (days, rest) = etime.split_once('-').unwrap_or(("0", etime));
+    let secs = rest
+        .split(':')
+        .try_fold(0, |t, n| Some(t * 60 + n.parse::<u64>().ok()?))?;
+    Some(days.parse::<u64>().ok()? * 86400 + secs)
+}
+
+/// `lsof -Fn` output: `p<pid>` then `n<path>` lines.
+fn cwds(lsof: &str) -> std::collections::HashMap<u32, PathBuf> {
+    let mut pid = 0;
+    let mut out = std::collections::HashMap::new();
+    for line in lsof.lines() {
+        match line.split_at_checked(1) {
+            Some(("p", n)) => pid = n.parse().unwrap_or(0),
+            Some(("n", path)) => {
+                out.insert(pid, PathBuf::from(path));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Each TUI that is alone in its folder, with that folder's newest thread touched since the TUI
+/// started (a few seconds of slack: `etime` and `updated_at` are whole seconds).
+fn pair(procs: &[Tui], threads_json: &str, now: u64) -> Vec<Terminal> {
+    let threads: Vec<Value> = serde_json::from_str(threads_json).unwrap_or_default();
+    procs
+        .iter()
+        .filter(|p| procs.iter().filter(|q| q.cwd == p.cwd).count() == 1)
+        .filter_map(|p| {
+            let t = threads.iter().find(|t| {
+                t["cwd"].as_str().map(Path::new) == Some(&p.cwd)
+                    && t["updated"].as_u64().unwrap_or(0) + 3 >= now.saturating_sub(p.age)
+            })?;
+            let session = t["id"].as_str()?;
+            check_session_id(session).ok()?; // ids end up in file names
+            Some(Terminal {
+                harness: Harness::Codex,
+                session: session.into(),
+                cwd: p.cwd.clone(),
+                name: str_of(&t["name"]),
+                pid: p.pid,
+                conductor: false,
+                parent: None,
+                busy: false,
+                waiting: false,
+            })
+        })
+        .collect()
 }
 
 /// Rollouts live in `YYYY/MM/DD/` below `dir`.
@@ -155,7 +284,7 @@ fn find_rollout(dir: &Path, suffix: &str) -> Option<PathBuf> {
 /// Pure mapping of a rollout. Only `item_completed` lines are read: they are the thread's items,
 /// like the live stream. `response_item` lines repeat them as raw model traffic.
 // ponytail: paginated history only (all rollouts since codex 0.171); older formats load empty.
-fn history_from(rollout: &str) -> Vec<Event> {
+pub fn history_from(rollout: &str) -> Vec<Event> {
     rollout
         .lines()
         .flat_map(|line| {
@@ -163,7 +292,17 @@ fn history_from(rollout: &str) -> Vec<Event> {
             let Ok(v) = serde_json::from_str::<Value>(line) else {
                 return vec![];
             };
-            if v["type"] != "event_msg" || v["payload"]["type"] != "item_completed" {
+            if v["type"] != "event_msg" {
+                return vec![];
+            }
+            // The end of a turn; an interrupted one ends with `turn_aborted`.
+            if matches!(
+                v["payload"]["type"].as_str(),
+                Some("task_complete" | "turn_aborted")
+            ) {
+                return vec![Event::TurnCompleted { usage: None }];
+            }
+            if v["payload"]["type"] != "item_completed" {
                 return vec![];
             }
             let item = &v["payload"]["item"];
@@ -584,6 +723,7 @@ mod tests {
 {"type":"event_msg","payload":{"type":"item_completed","item":{"type":"McpToolCall","id":"m1","server":"s","tool":"t","arguments":{},"result":{"content":[{"type":"text","text":"r"}]},"status":"completed"}}}
 {"type":"event_msg","payload":{"type":"item_completed","item":{"type":"Extension","kind":"web.search","id":"w1","query":"q"}}}
 {"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","id":"a1","content":[{"type":"Text","text":"one file"}]}}}
+{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t1"}}
 {"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"one file"}]}}
 {"type":"event_msg","payload":{"type":"item_comp"#;
         let started = |id: &str, name: &str, input: Value| Event::ToolStarted {
@@ -620,8 +760,41 @@ mod tests {
                 Event::Text {
                     text: "one file".into()
                 },
+                Event::TurnCompleted { usage: None },
             ]
         );
+    }
+
+    #[test]
+    fn finds_terminal_tuis_and_pairs_them_with_threads() {
+        let ps = "  10 ttys006   01:05 codex -C /w/a hello
+  11 ??       05:00 /x/codex app-server --listen unix://
+  12 ttys007   00:09 codex exec hi
+  13 ttys008   00:10 /opt/bin/codex
+  14 ttys009   00:30 node /x/codex.js
+  15 ttys010   00:30 codex
+  16 ttys011   00:30 codex";
+        let mut procs = tuis(ps);
+        assert_eq!(
+            procs.iter().map(|p| p.pid).collect::<Vec<_>>(),
+            [10, 13, 15, 16]
+        );
+        assert_eq!(age("1-00:00:10"), Some(86410));
+        let c = cwds("p10\nfcwd\nn/w/a\np13\nfcwd\nn/w/b\np15\nfcwd\nn/w/c\np16\nfcwd\nn/w/c\n");
+        for p in &mut procs {
+            p.cwd = c[&p.pid].clone();
+        }
+        let threads = r#"[{"id":"t-new","cwd":"/w/a","name":"Fix","updated":990},
+            {"id":"t-old","cwd":"/w/b","name":"Old","updated":100},
+            {"id":"t-c","cwd":"/w/c","name":"C","updated":995}]"#;
+        let t = pair(&procs, threads, 1000);
+        // /w/b's thread predates its TUI; /w/c has two TUIs.
+        assert_eq!(t.len(), 1);
+        assert_eq!(
+            (t[0].session.as_str(), t[0].pid, t[0].name.as_str()),
+            ("t-new", 10, "Fix")
+        );
+        assert_eq!(age("02:03"), Some(123));
     }
 
     #[test]

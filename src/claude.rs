@@ -104,7 +104,7 @@ pub fn history(session: &str) -> anyhow::Result<Vec<Event>> {
 }
 
 /// `~/.claude/projects/*/<session>.jsonl`.
-fn transcript(session: &str) -> anyhow::Result<PathBuf> {
+pub fn transcript(session: &str) -> anyhow::Result<PathBuf> {
     check_session_id(session)?;
     let projects = std::env::home_dir()
         .context("no home dir")?
@@ -120,8 +120,9 @@ fn transcript(session: &str) -> anyhow::Result<PathBuf> {
     bail!("no transcript for session {session}")
 }
 
-/// A Claude Code session open in a terminal on this machine.
+/// A Claude Code or Codex session open in a terminal (or Conductor) on this machine.
 pub struct Terminal {
+    pub harness: Harness,
     pub session: String,
     pub cwd: PathBuf,
     pub name: String,
@@ -160,6 +161,7 @@ pub fn terminals() -> Vec<Terminal> {
                 .status()
                 .is_ok_and(|s| s.success());
             alive.then(|| Terminal {
+                harness: Harness::Claude,
                 session: str_of(&v["sessionId"]),
                 cwd: PathBuf::from(str_of(&v["cwd"])),
                 name: str_of(&v["name"]),
@@ -177,7 +179,7 @@ pub fn terminals() -> Vec<Terminal> {
 /// window when none runs it. On the daemon's machine, so it is the human's screen there.
 // shortcut: Ghostty is the only terminal focused by tab or opened anew; others only come to the
 // front. Add Terminal.app/iTerm2 (both script tabs by tty) when someone uses them.
-pub fn reveal(session: &str, cwd: &Path) -> anyhow::Result<()> {
+pub fn reveal(harness: Harness, session: &str, cwd: &Path) -> anyhow::Result<()> {
     check_session_id(session)?;
     let run = |cmd: &str, args: &[&str]| -> anyhow::Result<String> {
         let out = std::process::Command::new(cmd).args(args).output()?;
@@ -187,14 +189,21 @@ pub fn reveal(session: &str, cwd: &Path) -> anyhow::Result<()> {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     };
     let ghostty = Path::new("/Applications/Ghostty.app");
-    let Some(t) = terminals().into_iter().find(|t| t.session == session) else {
+    let open = match harness {
+        Harness::Claude => terminals(),
+        Harness::Codex => crate::codex::terminals(),
+    };
+    let Some(t) = open.into_iter().find(|t| t.session == session) else {
         if !ghostty.is_dir() {
             bail!("no terminal runs this session, and Ghostty isn't installed to reopen it");
         }
-        // Through the login shell, which knows where `claude` is; the id is checked above.
+        // Through the login shell, which knows where the CLI is; the id is checked above.
         let shell = std::env::var("SHELL").unwrap_or("/bin/zsh".into());
         let dir = format!("--working-directory={}", cwd.display());
-        let resume = format!("claude --resume {session}");
+        let resume = match harness {
+            Harness::Claude => format!("claude --resume {session}"),
+            Harness::Codex => format!("codex resume {session}"),
+        };
         run(
             "open",
             &[
@@ -230,20 +239,21 @@ pub fn reveal(session: &str, cwd: &Path) -> anyhow::Result<()> {
     bail!("cannot find the terminal running this session")
 }
 
-/// Follow a session another Claude process runs (e.g. in a terminal), read-only, by tailing its
-/// transcript, until `inbox` closes (archived, or the daemon saw the process exit).
+/// Follow a session another process runs (e.g. in a terminal), read-only, by tailing its
+/// transcript (`find` locates it, `parse` maps new whole lines), until `inbox` closes (archived,
+/// or the daemon saw the process exit).
 // shortcut: polls every second; watch the file if that lags.
 pub async fn mirror(
-    session: &str,
+    find: impl Fn() -> Option<PathBuf>,
+    parse: fn(&str) -> Vec<Event>,
     mut inbox: Inbox,
     mut emit: impl FnMut(Event),
 ) -> anyhow::Result<()> {
-    check_session_id(session)?;
     let mut path = None; // a new session writes its transcript with its first message
     let mut done = 0; // bytes already emitted, always at a line end
     loop {
         if path.is_none() {
-            path = transcript(session).ok();
+            path = find();
         }
         let bytes = match &path {
             Some(p) => std::fs::read(p).with_context(|| format!("cannot read {}", p.display()))?,
@@ -252,7 +262,7 @@ pub async fn mirror(
         // Only whole lines: the other process may be mid-write.
         let end = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
         if end > done {
-            history_from(&String::from_utf8_lossy(&bytes[done..end]))
+            parse(&String::from_utf8_lossy(&bytes[done..end]))
                 .into_iter()
                 .for_each(&mut emit);
             done = end;
@@ -273,7 +283,7 @@ pub fn check_session_id(id: &str) -> anyhow::Result<()> {
 }
 
 /// Pure mapping of a transcript (`~/.claude/projects/*/<session>.jsonl`) to events.
-fn history_from(transcript: &str) -> Vec<Event> {
+pub fn history_from(transcript: &str) -> Vec<Event> {
     transcript
         .lines()
         .flat_map(|line| {
