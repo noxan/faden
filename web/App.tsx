@@ -17,7 +17,13 @@ import { versionStatus } from "./version";
 function Nav() {
   const [archive, setArchive] = useState(false);
   // Right-click menu: where, and its items.
-  const [menu, setMenu] = useState<{ x: number; y: number; title?: string; items: [string, () => void, string?][] } | null>(null);
+  const [menu, setMenu] = useState<{
+    x: number; y: number;
+    title?: string;
+    items: [string, () => void, string?][];
+    rename: () => void;
+    refreshName: () => void;
+  } | null>(null);
   useEffect(() => {
     if (!menu) return;
     const close = () => setMenu(null);
@@ -60,11 +66,17 @@ function Nav() {
                     const q = `Delete ${w.name}'s worktree and branch? Its chats are archived; unmerged commits are lost. Uncommitted changes block this.`;
                     if (confirm(q)) send(m, { type: "delete_workspace", workspace: w.id });
                   }]);
-                  items.push(["Rename", () => {
-                    const name = prompt("New name", c.name)?.trim();
-                    if (name) send(m, { type: "rename", chat: c.id, name });
-                  }]);
-                  if (!archive && m.up) e.preventDefault(), setMenu({ x: e.clientX, y: e.clientY, title: w?.branch, items });
+                  if (!archive && m.up) {
+                    e.preventDefault();
+                    setMenu({
+                      x: e.clientX, y: e.clientY, title: w?.branch, items,
+                      rename: () => {
+                        const name = prompt("New name", c.name)?.trim();
+                        if (name) send(m, { type: "rename", chat: c.id, name });
+                      },
+                      refreshName: () => send(m, { type: "refresh_name", chat: c.id }),
+                    });
+                  }
                 }}
               >
                 {depth > 0 && <span className="branch">└</span>}
@@ -128,12 +140,16 @@ function Nav() {
       {menu && (
         <div className="menu" role="menu" style={{ left: menu.x, top: menu.y }}>
           {menu.title && <div className="title">{menu.title}</div>}
-          {menu.items.map(([label, run, keys]) => (
-            <button key={label} role="menuitem" autoFocus onClick={() => (setMenu(null), run())}>
+          {menu.items.map(([label, run, keys], i) => (
+            <button key={label} role="menuitem" autoFocus={i === 0} onClick={() => (setMenu(null), run())}>
               {label}
               {keys && <kbd>{keys}</kbd>}
             </button>
           ))}
+          <div className="menu-row" role="presentation">
+            <button role="menuitem" autoFocus={!menu.items.length} onClick={() => (setMenu(null), menu.rename())}>Rename</button>
+            <button className="refresh-name" role="menuitem" aria-label="Refresh session name" title="Refresh session name" onClick={() => (setMenu(null), menu.refreshName())}>↻</button>
+          </div>
         </div>
       )}
       {!archive && archived > 0 && (

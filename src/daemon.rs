@@ -57,6 +57,8 @@ const TODO_NOTE: &str =
 
 struct Chat {
     info: ChatInfo,
+    /// The title at the start of the in-flight request, with its own identity.
+    name_request: Option<Arc<String>>,
     /// Every event, in order; an event's `seq` is its index + 1.
     // ponytail: whole log in memory and on disk, never rotated; do that when it gets big.
     log: Vec<Event>,
@@ -562,6 +564,7 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
         ClientMsg::Rename { chat, name } => {
             Some(set_name(d, &chat, &name).map_or_else(error, |_| list(d)))
         }
+        ClientMsg::RefreshName { chat } => refresh_name(d, &chat, out).err().map(error),
         ClientMsg::Try { workspace } => {
             Some(try_on_main(d, &workspace, false).map_or_else(error, |_| list(d)))
         }
@@ -900,6 +903,7 @@ fn start(d: &Daemon, mut info: ChatInfo, mode: Start) -> Result<ChatInfo, String
         .map_or_else(|| broadcast::channel(256).0, |(live, _)| live.clone());
     let chat = Chat {
         info: info.clone(),
+        name_request: None,
         log,
         live,
         wake: wake.clone(),
@@ -1912,15 +1916,16 @@ fn record(d: &Daemon, chat: &str, event: Event) {
     let mut save_list = false;
     if let Event::User { text, .. } = &event
         && c.info.auto_name
+        && c.name_request.is_none()
     {
         c.info.auto_name = false;
         save_list = true;
-        tokio::spawn(infer_name(
-            d.clone(),
-            chat.to_string(),
-            c.info.name.clone(),
-            text.clone(),
-        ));
+        let prompt = format!(
+            "Give the best two-word title for the task in this message to a coding agent. \
+             Reply with the two words only.\n\n{}",
+            text.chars().take(2000).collect::<String>()
+        );
+        start_naming(d, c, prompt, None);
     }
     match &event {
         // Turn start/end changes the list, so sidebars can show which chats are working.
@@ -2572,13 +2577,86 @@ fn load_or_create_token() -> anyhow::Result<String> {
     Ok(token)
 }
 
-/// Rename a chat after its first message, keeping the ship name if both attempts fail.
-async fn infer_name(d: Daemon, chat: String, before: String, text: String) {
+fn refresh_name(
+    d: &Daemon,
+    chat: &str,
+    out: &mpsc::UnboundedSender<ServerMsg>,
+) -> Result<(), String> {
+    let mut chats = d.chats.lock().unwrap();
+    let c = chats.get_mut(chat).ok_or(format!("no chat {chat}"))?;
+    if c.name_request.is_some() {
+        return Err("a session name is already being generated".into());
+    }
+    let messages = recent_name_context(&c.log);
+    if messages.is_empty() {
+        return Err("no messages to generate a session name from".into());
+    }
     let prompt = format!(
-        "Give the best two-word title for the task in this message to a coding agent. \
-         Reply with the two words only.\n\n{}",
-        text.chars().take(2000).collect::<String>()
+        "Give the best two-word title for the current task in this coding conversation. \
+         Give more weight to the latest user request. Reply with the two words only.\n\n{messages}"
     );
+    start_naming(d, c, prompt, Some(out.clone()));
+    Ok(())
+}
+
+fn recent_name_context(log: &[Event]) -> String {
+    let mut users = 0;
+    let mut assistants = 0;
+    let mut messages = Vec::new();
+    for event in log.iter().rev() {
+        let (role, text, count) = match event {
+            Event::User { text, .. } if users < 2 => ("User", text, &mut users),
+            Event::Text { text } if assistants < 2 => ("Assistant", text, &mut assistants),
+            _ => continue,
+        };
+        let text = text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let excerpt: String = text.chars().take(500).collect();
+        messages.push(format!("{role}: {excerpt}"));
+        *count += 1;
+        if users == 2 && assistants == 2 {
+            break;
+        }
+    }
+    messages.reverse();
+    messages.join("\n\n")
+}
+
+fn start_naming(
+    d: &Daemon,
+    c: &mut Chat,
+    prompt: String,
+    out: Option<mpsc::UnboundedSender<ServerMsg>>,
+) {
+    let request = Arc::new(c.info.name.clone());
+    c.name_request = Some(request.clone());
+    let d = d.clone();
+    let chat = c.info.id.clone();
+    tokio::spawn(async move {
+        let result = match infer_name(&prompt).await {
+            Some(name) => set_name_if_current(&d, &chat, &name, Some(&request)),
+            None => Err(format!("could not generate a session name for chat {chat}")),
+        };
+        if let Some(c) = d.chats.lock().unwrap().get_mut(&chat)
+            && c.name_request
+                .as_ref()
+                .is_some_and(|r| Arc::ptr_eq(r, &request))
+        {
+            c.name_request = None;
+        }
+        if let Err(message) = result {
+            if let Some(out) = out {
+                let _ = out.send(error(message));
+            } else {
+                eprintln!("faden: {message}");
+            }
+        }
+    });
+}
+
+async fn infer_name(prompt: &str) -> Option<String> {
     let mut claude = tokio::process::Command::new("claude");
     claude
         .args([
@@ -2588,11 +2666,11 @@ async fn infer_name(d: Daemon, chat: String, before: String, text: String) {
             "--tools",
             "",
             "--strict-mcp-config",
-            &prompt,
+            prompt,
         ])
         .env_remove("CLAUDECODE")
         .env_remove("CLAUDE_CODE_ENTRYPOINT");
-    let name = match request_title(claude).await {
+    match request_title(claude).await {
         Some(name) => Some(name),
         None => {
             let mut codex = tokio::process::Command::new("codex");
@@ -2615,15 +2693,10 @@ async fn infer_name(d: Daemon, chat: String, before: String, text: String) {
                 "web_search=\"disabled\"",
                 "-c",
                 "model_reasoning_effort=\"low\"",
-                &prompt,
+                prompt,
             ]);
             request_title(codex).await
         }
-    };
-    if let Some(name) = name {
-        let _ = set_name_if_current(&d, &chat, &name, Some(&before));
-    } else {
-        eprintln!("faden: neither Claude Haiku nor Codex Luna returned a title for chat {chat}");
     }
 }
 
@@ -2657,7 +2730,7 @@ fn set_name_if_current(
     d: &Daemon,
     chat: &str,
     name: &str,
-    expected: Option<&str>,
+    expected: Option<&Arc<String>>,
 ) -> Result<String, String> {
     let name = name.trim();
     if name.is_empty() || name.chars().count() > 60 {
@@ -2666,9 +2739,16 @@ fn set_name_if_current(
     let (old, ws) = {
         let mut chats = d.chats.lock().unwrap();
         let c = chats.get_mut(chat).ok_or(format!("no chat {chat}"))?;
-        if expected.is_some_and(|expected| c.info.name != expected) {
+        if let Some(request) = expected
+            && (c.info.name != **request
+                || !c
+                    .name_request
+                    .as_ref()
+                    .is_some_and(|r| Arc::ptr_eq(r, request)))
+        {
             return Err("chat title changed during naming".into());
         }
+        c.name_request = None;
         c.info.auto_name = false;
         let old = std::mem::replace(&mut c.info.name, name.to_string());
         let ws = c.info.workspace.clone();
@@ -2843,6 +2923,38 @@ pub fn random_hex(bytes: usize) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn name_context_keeps_recent_messages_in_order_and_caps_excerpts() {
+        let user = |text: &str| Event::User {
+            id: String::new(),
+            text: text.into(),
+            from: None,
+            attention: false,
+        };
+        let assistant = |text: &str| Event::Text { text: text.into() };
+        let long = "é".repeat(500);
+        let log = [
+            user("old request"),
+            user("earlier request"),
+            assistant("old reply"),
+            assistant("earlier reply"),
+            user("latest request"),
+            assistant(&format!("{long}truncated")),
+            assistant(" "),
+            Event::ToolFinished {
+                id: String::new(),
+                output: "tool output".into(),
+                is_error: false,
+            },
+        ];
+        assert_eq!(
+            recent_name_context(&log),
+            format!(
+                "User: earlier request\n\nAssistant: earlier reply\n\nUser: latest request\n\nAssistant: {long}"
+            )
+        );
+    }
+
     fn info(id: &str, parent: Option<&str>, running: bool) -> ChatInfo {
         ChatInfo {
             id: id.into(),
@@ -2917,6 +3029,7 @@ mod tests {
             i.workspace = Some(i.id.clone());
             let chat = Chat {
                 info: i.clone(),
+                name_request: None,
                 log: vec![],
                 live: broadcast::channel(1).0,
                 wake: Default::default(),
@@ -2981,6 +3094,7 @@ mod tests {
             i.name = name.into();
             Chat {
                 info: i,
+                name_request: None,
                 log: vec![],
                 live: broadcast::channel(1).0,
                 wake: Default::default(),
@@ -3016,6 +3130,7 @@ mod tests {
             "w".into(),
             Chat {
                 info: mirror,
+                name_request: None,
                 log: vec![],
                 live: broadcast::channel(1).0,
                 wake: Default::default(),
@@ -3068,6 +3183,7 @@ mod tests {
         };
         let c = Chat {
             info: original,
+            name_request: None,
             log: vec![first.clone()],
             live,
             wake: Default::default(),
@@ -3160,6 +3276,7 @@ mod tests {
             i.workspace = Some("w".into());
             let chat = Chat {
                 info: i,
+                name_request: None,
                 log: vec![],
                 live: broadcast::channel(1).0,
                 wake: Default::default(),
@@ -3296,6 +3413,7 @@ mod tests {
             "c".into(),
             Chat {
                 info: mirror,
+                name_request: None,
                 log: vec![],
                 live: broadcast::channel(1).0,
                 wake: Default::default(),
@@ -3330,6 +3448,7 @@ mod tests {
         let wake: Arc<tokio::sync::Notify> = Default::default();
         let chat = Chat {
             info: info("q", None, true),
+            name_request: None,
             log: vec![],
             live: broadcast::channel(8).0,
             wake: wake.clone(),
@@ -3388,6 +3507,7 @@ mod tests {
         let (live, mut events) = broadcast::channel(8);
         let chat = Chat {
             info: info("a", None, true),
+            name_request: None,
             log: vec![],
             live,
             wake: Default::default(),
@@ -3430,6 +3550,7 @@ mod tests {
         };
         let chat = Chat {
             info: info("t", None, true),
+            name_request: None,
             log: vec![],
             live: broadcast::channel(8).0,
             wake: Default::default(),

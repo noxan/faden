@@ -208,6 +208,10 @@ pub enum ClientMsg {
         chat: String,
         name: String,
     },
+    /// Retitle a chat from its recent messages.
+    RefreshName {
+        chat: String,
+    },
     /// A worktree workspace: show its exact state on its project's main checkout (again, to
     /// refresh). The project's main workspace: put main back as it was.
     Try {
