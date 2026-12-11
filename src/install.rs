@@ -86,7 +86,11 @@ pub fn install(port: u16) -> anyhow::Result<()> {
     std::fs::create_dir_all(file.parent().expect("has parent"))?;
     let _ = launchctl(&["bootout", &target(port)]); // not loaded yet is fine
     std::fs::write(&file, xml)?;
-    launchctl(&["bootstrap", &format!("gui/{}", uid()), &file.to_string_lossy()])?;
+    launchctl(&[
+        "bootstrap",
+        &format!("gui/{}", uid()),
+        &file.to_string_lossy(),
+    ])?;
     eprintln!(
         "faden: installed {} (starts at login, restarts on exit), log: {}",
         file.display(),
