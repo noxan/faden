@@ -552,13 +552,31 @@ function NewChat() {
 }
 
 // Settings, folded at the very bottom of the sidebar: add a repo on a machine.
+// The page font; the default (monospace) lives in index.html.
+const FONTS = { Monospace: "", "Sans serif": "system-ui" };
+document.body.style.fontFamily = localStorage.getItem("faden.font") ?? "";
+
 function Settings() {
   const [machine, setMachine] = useState(0);
+  const [font, setFont] = useState(document.body.style.fontFamily);
   const [path, setPath] = useState("~/workspace/");
   const submit = (ev: FormEvent) => (ev.preventDefault(), send(machines[machine], { type: "add_repo", path: path.trim() }));
   return (
     <details id="settings">
       <summary className="view">Settings</summary>
+      <label>
+        Font{" "}
+        <select
+          value={font}
+          onChange={(e) => {
+            document.body.style.fontFamily = e.target.value;
+            localStorage.setItem("faden.font", e.target.value);
+            setFont(e.target.value);
+          }}
+        >
+          {Object.entries(FONTS).map(([name, family]) => <option key={name} value={family}>{name}</option>)}
+        </select>
+      </label>
       <form onSubmit={submit}>
         {machines.length > 1 && (
           <select value={machine} onChange={(e) => setMachine(+e.target.value)}>
