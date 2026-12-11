@@ -1340,6 +1340,7 @@ fn try_on_main(d: &Daemon, ws: &str, refresh_only: bool) -> Result<(), String> {
 
 /// `DeleteWorkspace`. Uncommitted work blocks it; unmerged commits don't (the UI asks first).
 fn delete_workspace(d: &Daemon, ws: &str) -> Result<(), String> {
+    sync_branch(d, ws); // renamed since the last turn: delete the branch it has now
     let (w, main) = {
         let tree = d.tree.lock().unwrap();
         let w = tree
@@ -1665,10 +1666,11 @@ fn record(d: &Daemon, chat: &str, event: Event) {
                 c.queue.turns.remove(i);
                 save_queue(&queue_path(d.port, chat), &c.queue);
             }
-            // A turn in the tried worktree ended: main shows its new state.
+            // A turn ended: pick up a renamed branch; main shows the tried worktree's new state.
             if let (Event::TurnCompleted { .. }, Some(ws)) = (&event, c.info.workspace.clone()) {
                 let d = d.clone();
                 tokio::task::spawn_blocking(move || {
+                    sync_branch(&d, &ws);
                     if let Err(e) = try_on_main(&d, &ws, true) {
                         eprintln!("faden: refreshing the try on main: {e}");
                     }
@@ -2268,6 +2270,51 @@ fn alone(chats: &HashMap<String, Chat>, chat: &str, ws: Option<&str>) -> bool {
         .any(|o| o.info.id != chat && o.info.workspace.as_deref() == ws && !o.info.archived)
 }
 
+/// Follow a `git branch -m` done outside faden: the workspace record, and the title of a lone
+/// chat that was still named after the branch. Switching to another branch is not followed:
+/// `DeleteWorkspace` force-deletes the recorded one.
+fn sync_branch(d: &Daemon, ws: &str) {
+    let (from, to) = {
+        let mut tree = d.tree.lock().unwrap();
+        let Some(w) = tree.workspaces.iter_mut().find(|w| w.id == ws) else {
+            return;
+        };
+        let Some(from) = w.branch.clone() else { return };
+        let Ok(to) = git(&w.path, &["branch", "--show-current"]) else {
+            return;
+        };
+        if to.is_empty() || to == from {
+            return;
+        }
+        // The reflog moves with a renamed branch and records each rename.
+        let log = git(&w.path, &["reflog", "show", "--format=%gs", &to, "--"]);
+        let renamed = format!("Branch: renamed refs/heads/{from} to ");
+        if !log.is_ok_and(|l| l.lines().any(|l| l.starts_with(&renamed))) {
+            return;
+        }
+        w.branch = Some(to.clone());
+        w.name = to.clone();
+        save_tree(d.port, &tree);
+        (from, to)
+    };
+    let named_after_it = {
+        let chats = d.chats.lock().unwrap();
+        chats
+            .values()
+            .find(|c| {
+                c.info.workspace.as_deref() == Some(ws)
+                    && !c.info.archived
+                    && slug(&c.info.name) == from
+                    && alone(&chats, &c.info.id, Some(ws))
+            })
+            .map(|c| c.info.id.clone())
+    };
+    if let Some(chat) = named_after_it {
+        let _ = set_name(d, &chat, &to); // a name over 60 characters is not taken
+    }
+    let _ = d.changed.send(());
+}
+
 /// Rename workspace `ws`'s branch `from` to `to`, if it is still `from` and `to` is free.
 /// The folder keeps its name: the agent already runs in it.
 fn rename_branch(d: &Daemon, ws: &str, from: &str, to: &str) {
@@ -2501,7 +2548,7 @@ mod tests {
     }
 
     #[test]
-    fn a_branch_follows_its_chats_name() {
+    fn names_and_branches_follow_each_other() {
         let wt = std::env::temp_dir().join(format!("faden-name-{}", random_hex(4)));
         std::fs::create_dir_all(&wt).unwrap();
         let g = |a: &[&str]| {
@@ -2564,12 +2611,42 @@ mod tests {
         assert_eq!(recorded(), "basic-design");
         assert_eq!(g(&["branch", "--show-current"]), "basic-design");
 
-        // A shared worktree: the branch stays.
+        // Branch → title, also across two renames between looks.
+        g(&["branch", "-m", "styling"]);
+        g(&["branch", "-m", "ui-styling"]);
+        sync_branch(&d, "w");
+        assert_eq!(
+            (name(), recorded()),
+            ("ui-styling".into(), "ui-styling".into())
+        );
+
+        // A switch is not a rename.
+        g(&["switch", "-q", "-c", "other"]);
+        sync_branch(&d, "w");
+        assert_eq!(recorded(), "ui-styling");
+        g(&["switch", "-q", "ui-styling"]);
+
+        // A chosen title stays.
+        d.chats.lock().unwrap().get_mut("a").unwrap().info.name = "Sidebar polish".into();
+        g(&["branch", "-m", "polish"]);
+        sync_branch(&d, "w");
+        assert_eq!(
+            (name(), recorded()),
+            ("Sidebar polish".into(), "polish".into())
+        );
+
+        // A shared worktree: neither direction moves the other.
         add("b", "b");
-        d.chats.lock().unwrap().get_mut("a").unwrap().info.name = "basic-design".into();
         d.chats.lock().unwrap().get_mut("a").unwrap().info.name = "polish".into();
         set_name(&d, "a", "Shared").unwrap();
-        assert_eq!(recorded(), "basic-design");
+        assert_eq!(recorded(), "polish");
+        d.chats.lock().unwrap().get_mut("a").unwrap().info.name = "polish".into();
+        g(&["branch", "-m", "shared-work"]);
+        sync_branch(&d, "w");
+        assert_eq!(
+            (name(), recorded()),
+            ("polish".into(), "shared-work".into())
+        );
         let _ = std::fs::remove_dir_all(&wt);
     }
 

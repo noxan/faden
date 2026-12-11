@@ -14,7 +14,8 @@ until their terminal closes.
 
 Names: a chat is titled from its first message; retitle it with `faden rename <chat> <name>`, by
 right-clicking it in the web sidebar, or let its agent do it. A chat alone in its worktree takes its
-branch along if the branch was named after it.
+branch along if the branch was named after it, and the other way round: `git branch -m` there is
+picked up when a turn ends.
 
 Try on main: `faden try <chat>` makes the repo's main checkout show that chat's worktree exactly (its
 HEAD, uncommitted and untracked changes) so you can build it there; run it again to refresh, and
