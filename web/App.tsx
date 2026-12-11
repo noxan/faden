@@ -3,7 +3,7 @@ import { marked } from "marked";
 import DOMPurify from "dompurify";
 import { board, nextStatus, stateOf, type Todo, todoRows } from "./board";
 import { group } from "./group";
-import { slash, suggest } from "./slash";
+import { slash, suggest, type Suggestion } from "./slash";
 import { away, onMain, sidebar, tryActions } from "./sidebar";
 import { type Ev, type Usage, PAGE, editOutbox, getVersion, isOpen, machines, open, outbox, post, restore, s, send, showSettings, subscribe } from "./store";
 
@@ -682,9 +682,9 @@ function Compose() {
   };
   // An archived chat takes no messages: say so, and offer the way back instead of a dead box.
   const info = s.current && s.current.m.list.find((c) => c.id === s.current!.id);
-  const names = pick.closed ? [] : suggest(text, info?.commands);
-  const at = Math.min(pick.i, names.length - 1);
-  const complete = (n: string) => setText(`/${n} `);
+  const rows = pick.closed ? [] : suggest(text, info?.commands);
+  const at = Math.min(pick.i, rows.length - 1);
+  const complete = (r: Suggestion) => setText(r.draft + " ");
   if (info?.archived) {
     const { m, id } = s.current!;
     return (
@@ -739,11 +739,13 @@ function Compose() {
           ))}
         </div>
       )}
-      {names.length > 0 && (
+      {rows.length > 0 && (
         <div id="suggest" role="listbox" aria-label="commands">
-          {names.map((n, i) => (
-            <div key={n} id={`cmd-${n}`} role="option" aria-selected={i === at} onMouseDown={(e) => (e.preventDefault(), complete(n))}>
-              /{n}
+          {rows.map((r, i) => (
+            <div key={r.draft} id={`sug-${i}`} role="option" aria-selected={i === at} title={r.description} onMouseDown={(e) => (e.preventDefault(), complete(r))}>
+              <b>{r.label}</b>
+              {r.hint && <i>{r.hint}</i>}
+              <span>{r.description}</span>
             </div>
           ))}
         </div>
@@ -769,16 +771,16 @@ function Compose() {
           rows={Math.min(8, text.split("\n").length)}
           value={text}
           onChange={(e) => (setText(e.target.value), setPick({ i: 0, closed: false }))}
-          aria-controls={names.length ? "suggest" : undefined}
-          aria-activedescendant={names.length ? `cmd-${names[at]}` : undefined}
+          aria-controls={rows.length ? "suggest" : undefined}
+          aria-activedescendant={rows.length ? `sug-${at}` : undefined}
           onPaste={(e) => add(e.clipboardData.files)}
           // Enter sends, Shift+Enter breaks the line (and Enter that picks an IME candidate does nothing).
           onKeyDown={(e) => {
-            if (names.length) {
+            if (rows.length) {
               const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
-              if (step) return e.preventDefault(), setPick({ i: (at + step + names.length) % names.length, closed: false });
+              if (step) return e.preventDefault(), setPick({ i: (at + step + rows.length) % rows.length, closed: false });
               if (e.key === "Escape") return setPick({ i: 0, closed: true });
-              if ((e.key === "Tab" && !e.shiftKey) || (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing)) return e.preventDefault(), complete(names[at]);
+              if ((e.key === "Tab" && !e.shiftKey) || (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing)) return e.preventDefault(), complete(rows[at]);
             }
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
