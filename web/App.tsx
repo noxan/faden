@@ -516,6 +516,7 @@ function TextInput(p: { value: string; placeholder?: string; save: (t: string) =
 function Board() {
   const [shown, setShown] = useState(localStorage.getItem("faden.board") === "open");
   const [editing, setEditing] = useState<string | null>(null); // the title being renamed
+  const [assigning, setAssigning] = useState<string | null>(null); // the title whose agents are being edited
   if (!s.current) return null;
   const { m, id } = s.current;
   const rows = board(m.chats[id]?.evs ?? [], m.list, id);
@@ -562,14 +563,27 @@ function Board() {
                 )}
                 {t.note && <span className="note">{` · ${t.note}`}</span>}
               </td>
-              <td>{t.sub ? name(t.sub.id) : (t.agent ?? "—")}</td>
+              <td>
+                {assigning === t.title ? (
+                  <TextInput
+                    value={(t.agents ?? []).join(", ")}
+                    close={() => setAssigning(null)}
+                    save={(v) => edit({ kind: "assign", title: t.title, agents: v.split(",").map((a) => a.trim()).filter(Boolean) })}
+                  />
+                ) : (
+                  <>
+                    {t.who.length ? t.who.map((a, j) => <Fragment key={j}>{j > 0 && ", "}{a.sub ? name(a.sub.id) : a.name}</Fragment>) : "—"}
+                    {editable && <button className="text del" title="Assign agents (names or chat ids, comma-separated)" onClick={() => setAssigning(t.title)}> ✎</button>}
+                  </>
+                )}
+              </td>
               <td>
                 <button className="text" disabled={!editable} title="Click for the next status" onClick={() => edit({ kind: "status", title: t.title, to: nextStatus(t.status) })}>
                   <Icon s={t.status} />
                   {t.status}
                 </button>
                 {editable && <button className="text del" title="Delete" onClick={() => edit({ kind: "delete", title: t.title })}> ×</button>}
-                {t.sub?.attention && <button className="text" onClick={() => showReport(t.sub!.id)}><b> · needs you</b></button>}
+                {t.needs && <button className="text" onClick={() => showReport(t.needs!.id)}><b> · needs you</b></button>}
               </td>
             </tr>
           ))}
