@@ -33,7 +33,7 @@ export function suggest(text: string, harness: Command[] = [], max = 8): Suggest
   const name = text.match(/^\/([\w:-]*)$/)?.[1];
   let rows: Suggestion[];
   if (name !== undefined) {
-    rows = match(cmds, (c) => c.name, name).map((c) => ({ label: `/${c.name}`, hint: c.hint, description: c.description, draft: `/${c.name}` }));
+    rows = match(cmds, (c) => c.name, name).map((c) => ({ label: `/${c.name}`, hint: c.hint, description: c.description, draft: `/${c.name}${c.args?.length || c.hint ? " " : ""}` })); // a space opens its arguments
   } else {
     const [, cmd, q] = text.match(/^\/([\w:-]+) (\S*)$/) ?? [];
     const c = cmds.find((c) => c.name === cmd);

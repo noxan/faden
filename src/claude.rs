@@ -57,7 +57,7 @@ pub fn parse_line(line: &str) -> Vec<Event> {
                         } else {
                             vec![]
                         },
-                        description: str_of(&c["description"]),
+                        description: short(&str_of(&c["description"])),
                         hint: c["argumentHint"]
                             .as_str()
                             .filter(|h| !h.is_empty())
@@ -486,6 +486,15 @@ pub async fn run(
     drop(stdin); // EOF tells claude we're done; it exits cleanly
     child.wait().await?;
     Ok(())
+}
+
+/// A one-line description: skills' run to paragraphs, and the chat list carries every one.
+fn short(s: &str) -> String {
+    let line = s.lines().next().unwrap_or_default();
+    match line.char_indices().nth(120) {
+        Some((i, _)) => format!("{}…", &line[..i]),
+        None => line.into(),
+    }
 }
 
 /// Is this `result` line the answer to our message? Claude's own turns are tagged with an

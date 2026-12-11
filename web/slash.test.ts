@@ -19,7 +19,7 @@ test("command names: prefix matches first, then ones containing it, with hint an
   expect(labels("/o", [cmd("model"), cmd("compact"), cmd("opus")])).toEqual(["/opus", "/stop", "/model", "/compact"]);
   expect(labels("/review-", [cmd("review-loop"), cmd("ponytail:ponytail")])).toEqual(["/review-loop"]);
   expect(suggest("/mo", [cmd("model", { hint: "<model>" })])).toEqual([
-    { label: "/model", hint: "<model>", description: "model d", draft: "/model" },
+    { label: "/model", hint: "<model>", description: "model d", draft: "/model " },
   ]);
   expect(labels("/stop")).toEqual([]);
   expect(labels("hi /c", [cmd("compact")])).toEqual([]);
