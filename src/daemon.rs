@@ -566,7 +566,9 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
             })
             .err()
             .map(error),
-        ClientMsg::Archive { chat } => Some(archive(d, &chat).map_or_else(error, |_| list(d))),
+        ClientMsg::Archive { chat, force } => {
+            Some(archive(d, &chat, force).map_or_else(error, |_| list(d)))
+        }
         ClientMsg::Detach { chat } => Some(detach_chat(d, &chat).map_or_else(error, |_| list(d))),
         ClientMsg::Rename { chat, name } => {
             Some(set_name(d, &chat, &name).map_or_else(error, |_| list(d)))
@@ -1669,7 +1671,7 @@ fn delete_workspace(d: &Daemon, ws: &str) -> Result<(), String> {
         return Err(format!("{} has uncommitted changes", w.name));
     }
     for c in chats {
-        archive(d, &c)?;
+        archive(d, &c, true)?; // the user was warned; the worktree and branch go next
     }
     if w.path.is_dir() {
         let p = w.path.to_str().ok_or("non-utf8 path")?;
@@ -2057,10 +2059,114 @@ pub fn state_dir(port: u16) -> PathBuf {
     home.join(format!(".faden/{port}"))
 }
 
+/// The worktree folder faden made for `cwd`, if `cwd` is one and no live chat besides `except` works in it.
+fn retirable(chats: &HashMap<String, Chat>, cwd: &Path, except: &str) -> bool {
+    let under = std::env::home_dir().is_some_and(|h| cwd.starts_with(h.join(".faden/workspaces")));
+    under
+        && cwd.is_dir()
+        && !chats
+            .values()
+            .any(|o| !o.info.archived && o.info.id != except && o.info.cwd == cwd)
+}
+
+/// (uncommitted files, commits not merged into the main checkout's branch) in a worktree.
+fn left_behind(cwd: &Path) -> (usize, usize) {
+    let out = |args: &[&str]| git(cwd, args).unwrap_or_default();
+    let dirty = out(&["status", "--porcelain"]).lines().count();
+    let common = out(&["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+    let main = git(Path::new(&common), &["symbolic-ref", "--short", "HEAD"]).unwrap_or_default();
+    let unmerged = if main.is_empty() {
+        0 // detached main: `branch -d` still protects the branch
+    } else {
+        out(&["rev-list", "--count", &format!("{main}..HEAD")])
+            .parse()
+            .unwrap_or(0)
+    };
+    (dirty, unmerged)
+}
+
+/// "3 uncommitted files, 2 unmerged commits", or None when nothing would be lost.
+fn left_text(cwd: &Path) -> Option<String> {
+    let (dirty, unmerged) = left_behind(cwd);
+    let s = |n: usize| if n == 1 { "" } else { "s" };
+    let parts: Vec<_> = [
+        (dirty > 0).then(|| format!("{dirty} uncommitted file{}", s(dirty))),
+        (unmerged > 0).then(|| format!("{unmerged} unmerged commit{}", s(unmerged))),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!parts.is_empty()).then(|| parts.join(", "))
+}
+
+/// Remove a clean worktree and its branch; git refuses an unmerged branch.
+fn remove_worktree(cwd: &Path) {
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(cwd)
+            .args(args)
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_default()
+    };
+    let branch = git(&["branch", "--show-current"]);
+    let common = git(&["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+    // `worktree remove` refuses a dirty worktree; `branch -d` refuses an unmerged branch.
+    if git(&["status", "--porcelain"]).is_empty() {
+        let main = PathBuf::from(common);
+        let _ = std::process::Command::new("git")
+            .arg("--git-dir")
+            .arg(&main)
+            .args(["worktree", "remove"])
+            .arg(cwd)
+            .output();
+        let _ = std::process::Command::new("git")
+            .arg("--git-dir")
+            .arg(&main)
+            .args(["branch", "-d", &branch])
+            .output();
+    }
+}
+
+/// Archived chats' worktrees that are now clean and merged go; anything else stays.
+fn sweep_archived(d: &Daemon) {
+    let cwds: HashSet<PathBuf> = {
+        let chats = d.chats.lock().unwrap();
+        chats
+            .values()
+            .filter(|c| c.info.archived && retirable(&chats, &c.info.cwd, &c.info.id))
+            .map(|c| c.info.cwd.clone())
+            .collect()
+    };
+    let mut any = false;
+    for cwd in cwds {
+        if left_behind(&cwd) == (0, 0) {
+            remove_worktree(&cwd);
+            any = true;
+        }
+    }
+    if any {
+        forget_gone_workspaces(d);
+    }
+}
+
 /// Retire an idle chat: it stays listed with its log. Closing the gate ends the runner,
 /// which kills the harness. A worktree under `~/.faden/workspaces` goes with its last chat if
-/// it is clean, and its branch if merged; otherwise both stay for a human to look at.
-fn archive(d: &Daemon, chat: &str) -> Result<(), String> {
+/// it is clean, and its branch if merged. Unless `force`, uncommitted or unmerged work refuses
+/// the archive; `sweep_archived` removes the rest later, once it is clean and merged.
+fn archive(d: &Daemon, chat: &str, force: bool) -> Result<(), String> {
+    if !force {
+        let cwd = {
+            let chats = d.chats.lock().unwrap();
+            let c = chats.get(chat).ok_or(format!("no chat {chat}"))?;
+            retirable(&chats, &c.info.cwd, chat).then(|| c.info.cwd.clone())
+        };
+        if let Some(left) = cwd.and_then(|c| left_text(&c)) {
+            // The web UI matches this format to offer a forced archive.
+            return Err(format!("archive {chat}: leaves {left}"));
+        }
+    }
     let cwd = {
         let mut chats = d.chats.lock().unwrap();
         let c = chats.get_mut(chat).ok_or(format!("no chat {chat}"))?;
@@ -2077,10 +2183,7 @@ fn archive(d: &Daemon, chat: &str) -> Result<(), String> {
         let cwd = c.info.cwd.clone();
         save(d.port, &chats);
         // A folder another chat still works in is kept.
-        let shared = chats
-            .values()
-            .any(|o| !o.info.archived && o.info.cwd == cwd);
-        if shared {
+        if !retirable(&chats, &cwd, chat) {
             drop(chats);
             let _ = d.changed.send(());
             return Ok(());
@@ -2088,36 +2191,12 @@ fn archive(d: &Daemon, chat: &str) -> Result<(), String> {
         cwd
     };
     let _ = d.changed.send(());
-    let home = std::env::home_dir().ok_or("no home dir")?;
-    if cwd.starts_with(home.join(".faden/workspaces")) && cwd.is_dir() {
-        let git = |args: &[&str]| {
-            std::process::Command::new("git")
-                .arg("-C")
-                .arg(&cwd)
-                .args(args)
-                .output()
-                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-                .unwrap_or_default()
-        };
-        let branch = git(&["branch", "--show-current"]);
-        let common = git(&["rev-parse", "--path-format=absolute", "--git-common-dir"]);
-        // `worktree remove` refuses a dirty worktree; `branch -d` refuses an unmerged branch.
-        if git(&["status", "--porcelain"]).is_empty() {
-            let main = PathBuf::from(common);
-            let _ = std::process::Command::new("git")
-                .arg("--git-dir")
-                .arg(&main)
-                .args(["worktree", "remove"])
-                .arg(&cwd)
-                .output();
-            let _ = std::process::Command::new("git")
-                .arg("--git-dir")
-                .arg(&main)
-                .args(["branch", "-d", &branch])
-                .output();
-        }
-    }
-    // Forget the workspace record if its folder went.
+    remove_worktree(&cwd);
+    forget_gone_workspaces(d);
+    Ok(())
+}
+
+fn forget_gone_workspaces(d: &Daemon) {
     let mut tree = d.tree.lock().unwrap();
     let before = tree.clone();
     let mut infos: Vec<ChatInfo> = d
@@ -2139,7 +2218,6 @@ fn archive(d: &Daemon, chat: &str) -> Result<(), String> {
         save(d.port, &chats);
         let _ = d.changed.send(());
     }
-    Ok(())
 }
 
 /// Make a sub-agent top-level; `notify_parent` and the sub-agent limits read `parent` live.
@@ -2434,7 +2512,14 @@ fn restore(d: &Daemon) -> anyhow::Result<()> {
 
 /// Mirror every Claude Code or Codex session open in a terminal here, read-only, while it stays open.
 async fn discover(d: Daemon) {
+    let mut tick = 0u32;
     loop {
+        tick = tick.wrapping_add(1);
+        if tick % 30 == 1 {
+            // About a minute apart: it runs git per archived worktree.
+            let d = d.clone();
+            let _ = tokio::task::spawn_blocking(move || sweep_archived(&d)).await;
+        }
         let pending: Vec<_> = d
             .chats
             .lock()
@@ -3534,6 +3619,29 @@ mod tests {
         assert!(!wt.exists());
         assert!(g(&m, &["branch", "--list", "feat"]).is_empty());
         assert_eq!(d.tree.lock().unwrap().workspaces.len(), 1);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn left_text_names_uncommitted_files_and_unmerged_commits() {
+        let base = std::env::temp_dir().join(format!("faden-left-{}", random_hex(4)));
+        let (m, wt) = (base.join("m"), base.join("wt"));
+        std::fs::create_dir_all(&m).unwrap();
+        let g = |dir: &Path, a: &[&str]| {
+            let c = ["-c", "user.name=t", "-c", "user.email=t@t"];
+            git(dir, &[&c[..], &["-c", "commit.gpgsign=false"], a].concat()).unwrap()
+        };
+        g(&m, &["init", "-q"]);
+        g(&m, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        g(&m, &["worktree", "add", "-q", "-b", "feat", wt.to_str().unwrap()]);
+        assert_eq!(left_text(&wt), None);
+        g(&wt, &["commit", "-q", "--allow-empty", "-m", "a"]);
+        g(&wt, &["commit", "-q", "--allow-empty", "-m", "b"]);
+        std::fs::write(wt.join("x"), "").unwrap();
+        assert_eq!(
+            left_text(&wt).unwrap(),
+            "1 uncommitted file, 2 unmerged commits"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 

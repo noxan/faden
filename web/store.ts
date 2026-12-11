@@ -165,7 +165,11 @@ function onMessage(m: Machine, msg: any) {
     open(m, msg.chat.id);
     document.querySelector<HTMLTextAreaElement>("#message")?.focus(); // autoFocus only fires on mount
   }
-  if (msg.type === "error") line("error", `${m.name}: ${msg.message}`);
+  // The daemon refuses to archive a chat whose worktree holds work; the user may force it.
+  const left = msg.type === "error" && /^archive (\S+): leaves (.*)$/.exec(msg.message);
+  if (left && confirm(`Archive ${left[1]} anyway? Its worktree leaves ${left[2]}.`)) {
+    send(m, { type: "archive", chat: left[1], force: true });
+  } else if (msg.type === "error") line("error", `${m.name}: ${msg.message}`);
   const c = m.chats[msg.chat];
   if (msg.type === "event" && c) {
     c.first ??= msg.seq;

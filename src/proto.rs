@@ -221,6 +221,9 @@ pub enum ClientMsg {
     #[serde(alias = "remove")] // what `faden rm` used to send
     Archive {
         chat: String,
+        /// Archive even if its worktree holds uncommitted or unmerged work.
+        #[serde(default)]
+        force: bool,
     },
     /// Make a sub-agent top-level: it keeps everything but stops reporting to its parent.
     Detach {

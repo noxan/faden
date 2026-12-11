@@ -78,7 +78,12 @@ enum Cmd {
         cmd: RepoCmd,
     },
     /// Archive an idle chat; also drops a clean sub-agent worktree and merged branch.
-    Rm { chat: String },
+    Rm {
+        chat: String,
+        /// Archive even if its worktree has uncommitted or unmerged work.
+        #[arg(long)]
+        force: bool,
+    },
     /// Make a sub-agent top-level: it stops reporting to its parent.
     Detach { chat: String },
     /// Retitle a chat; a branch named after it follows.
@@ -173,7 +178,7 @@ async fn main() {
         Cmd::Repo {
             cmd: RepoCmd::Add { path },
         } => client::repo_add(port, path).await,
-        Cmd::Rm { chat } => client::rm(port, chat).await,
+        Cmd::Rm { chat, force } => client::rm(port, chat, force).await,
         Cmd::Detach { chat } => client::detach(port, chat).await,
         Cmd::Rename { chat, name } => client::rename(port, chat, name).await,
         Cmd::Status { chat, status, .. } => client::set_status(port, chat, status).await,
