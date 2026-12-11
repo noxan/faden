@@ -267,6 +267,12 @@ pub struct Upload {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+pub struct DaemonVersion {
+    pub version: String,
+    pub behind: Option<u32>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerMsg {
     Created {
@@ -280,6 +286,8 @@ pub enum ServerMsg {
         /// Latest rate-limit usage per harness.
         #[serde(default)]
         usage: Vec<Usage>,
+        #[serde(default)]
+        version: Option<DaemonVersion>,
     },
     Event {
         chat: String,

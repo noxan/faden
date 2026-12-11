@@ -32,6 +32,13 @@ as "Try on main" / "Undo" (⌘B on the open chat toggles); a try refreshes by it
 
 Web: `bun install` once, then `bun dev`, then open `http://localhost:3000/#token=$(cat ~/.faden/token)`.
 
+Versions follow semver and are bumped by hand in `Cargo.toml` in the commit that lands the change.
+Breaking protocol or CLI changes bump the major version, or the minor version while at 0.x. Features
+bump the minor version and fixes bump the patch version. `faden --version` includes the build commit
+and a `-dirty` suffix if the checkout had changes. Settings shows each daemon's version and how many
+commits it lacks from the local default branch in its build checkout. This uses local Git data, so a
+stale checkout can show `latest` and an unavailable checkout produces `unknown`.
+
 Other machines (Iroh, end-to-end encrypted, direct where the network allows, else via a relay).
 Off by default; turn it on with `{"iroh": true}` in `~/.faden/settings.json`. Then on the daemon's machine `faden ticket`; on yours `faden connect <id> [--relay <url>] --local 7791`, then
 open the web UI with `#d=box:7791:<that machine's token>`. The ticket is an address, not a secret;
