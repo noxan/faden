@@ -575,8 +575,8 @@ function Log() {
 // Machines have different projects, so each remembers its own pick.
 const projKey = (i: number) => `faden.project.${machines[i].name}`;
 
-// New chat always in a fresh worktree of a project. No branch name: the daemon picks one, then
-// renames it after the first message (a given one must be kebab-case).
+// New chat in a fresh worktree of a project (the daemon names its branch, then renames it after the
+// first message), or, with the worktree disabled, in the project's own checkout.
 // The project is remembered; projects' own ＋ buttons use the harness picked here.
 function NewChat() {
   useSyncExternalStore(subscribe, getVersion);
@@ -584,16 +584,17 @@ function NewChat() {
   const [picked, setPicked] = useState(() => localStorage.getItem(projKey(machine)) ?? "");
   const [harness, setHarness] = useState(localStorage.getItem("faden.harness") ?? "claude");
   const [more, setMore] = useState(false);
-  const [name, setName] = useState("");
+  const [noTree, setNoTree] = useState(false);
   const projects = machines[machine].tree.projects;
   const project = projects.find((p) => p.id === picked)?.id ?? projects[0]?.id ?? "";
+  const main = machines[machine].tree.workspaces.find((w) => w.project === project && !w.branch && w.name === "main");
   const submit = (ev: FormEvent) => {
     ev.preventDefault();
     localStorage.setItem(projKey(machine), project);
     localStorage.setItem("faden.machine", String(machine));
     localStorage.setItem("faden.harness", harness);
-    send(machines[machine], { type: "new_workspace", project, name: name.trim(), harness });
-    setName("");
+    if (!noTree) return send(machines[machine], { type: "new_workspace", project, name: "", harness });
+    send(machines[machine], { type: "create", harness, session: null, model: null, permission_mode: "auto", workspace: main!.id });
   };
   return (
     <form id="new" onSubmit={submit}>
@@ -610,9 +611,9 @@ function NewChat() {
         <option>claude</option>
         <option>codex</option>
       </select>
-      <button disabled={!machines[machine].up || !project}>New chat</button>
+      <button disabled={!machines[machine].up || !project || (noTree && !main)}>New chat</button>
       <button type="button" id="more" aria-label="More options" title="More options" onClick={() => setMore(!more)}>{more ? "˄" : "˅"}</button>
-      {more && <input id="branch" placeholder="branch name (optional)" value={name} onChange={(e) => setName(e.target.value)} />}
+      {more && <label id="branch"><input type="checkbox" checked={noTree} onChange={(e) => setNoTree(e.target.checked)} /> disable worktree</label>}
     </form>
   );
 }
