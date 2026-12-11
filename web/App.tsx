@@ -17,7 +17,7 @@ import { versionStatus } from "./version";
 function Nav() {
   const [archive, setArchive] = useState(false);
   // Right-click menu: where, and its items.
-  const [menu, setMenu] = useState<{ x: number; y: number; items: [string, () => void, string?][] } | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; title?: string; items: [string, () => void, string?][] } | null>(null);
   useEffect(() => {
     if (!menu) return;
     const close = () => setMenu(null);
@@ -64,11 +64,12 @@ function Nav() {
                     const name = prompt("New name", c.name)?.trim();
                     if (name) send(m, { type: "rename", chat: c.id, name });
                   }]);
-                  if (!archive && m.up) e.preventDefault(), setMenu({ x: e.clientX, y: e.clientY, items });
+                  if (!archive && m.up) e.preventDefault(), setMenu({ x: e.clientX, y: e.clientY, title: w?.branch, items });
                 }}
               >
                 {depth > 0 && <span className="branch">└</span>}
                 <Dot state={c.archived || !c.running ? "stopped" : c.waiting ? "waiting" : c.busy || c.switching ? "working" : "idle"} external={c.watch} />
+                <AgentEmoji id={c.id} />
                 <span className="label" title={`${c.name}\n${c.cwd}`}>
                   {`${c.name || c.cwd.split("/").pop()} · ${c.harness} · ${c.id}${c.archived ? " (archived)" : c.running ? "" : " (stopped)"}${c.watch ? " (read-only)" : ""}`}
                 </span>
@@ -127,6 +128,7 @@ function Nav() {
       </div>
       {menu && (
         <div className="menu" role="menu" style={{ left: menu.x, top: menu.y }}>
+          {menu.title && <div className="title">{menu.title}</div>}
           {menu.items.map(([label, run, keys]) => (
             <button key={label} role="menuitem" autoFocus onClick={() => (setMenu(null), run())}>
               {label}
@@ -144,14 +146,31 @@ function Nav() {
   );
 }
 
-// Every chat's state at a glance: a ring that spins while a turn runs.
 // A subtle glyph for a todo's status or a sub-agent's state.
 const ICONS: Record<string, string> = {
   open: "○", running: "◐", working: "◐", waiting: "◷", idle: "◷", done: "✓", archived: "✓", stopped: "■",
 };
 const Icon = ({ s }: { s: string }) => <span className="icon" aria-hidden>{ICONS[s] ?? "·"}</span>;
 
-// A dashed ring marks a session run elsewhere (a terminal), mirrored read-only.
+const AGENT_EMOJIS = [
+  "🦊", "🐙", "🦉", "🐝", "🦦", "🐢", "🦋", "🐳",
+  "🐸", "🦜", "🦀", "🐧", "🐿️", "🦔", "🦩", "🐬",
+  "🐼", "🐨", "🦝", "🐌", "🦎", "🐞", "🦚", "🐘",
+  "🍄", "🌻", "🌵", "🍀", "🌺", "🍁", "🪴", "🌴",
+  "🍋", "🍓", "🥝", "🍒", "🍉", "🥑", "🥨", "🥐",
+  "🚀", "🪐", "☄️", "🌙", "⭐", "⚡", "🌈", "☀️",
+  "🎈", "🎨", "🎸", "🎲", "🧩", "🎯", "🪁", "🛶",
+  "💡", "🔮", "🧭", "🧪", "🧲", "🧵", "🪄", "💎",
+];
+
+function AgentEmoji({ id }: { id: string }) {
+  // The chat ID seeds the pick so it survives renames, reloads, and restarts.
+  let hash = 2166136261;
+  for (let i = 0; i < id.length; i++) hash = Math.imul(hash ^ id.charCodeAt(i), 16777619);
+  return <span className="agent-emoji" aria-hidden="true">{AGENT_EMOJIS[(hash >>> 0) % AGENT_EMOJIS.length]}</span>;
+}
+
+// The status ring spins during a turn. A dashed ring marks a read-only external session.
 function Dot({ state, external }: { state: string; external?: boolean }) {
   const label = external ? `${state}, external` : state;
   return <span className={`dot ${state}${external ? " external" : ""}`} role="img" aria-label={label} title={label} />;
@@ -259,6 +278,7 @@ function ChatLink({ id, name, status }: { id: string; name?: string; status?: bo
   return (
     <>
       {status && <Dot state={c?.running ? state : "stopped"} />}
+      <AgentEmoji id={id} />
       {c ? <button className="link" onClick={() => open(m, id)}>{label}</button> : label}
       {status && ` · ${state}`}
     </>
@@ -564,8 +584,8 @@ function Log() {
 // Machines have different projects, so each remembers its own pick.
 const projKey = (i: number) => `faden.project.${machines[i].name}`;
 
-// New chat always in a fresh worktree of a project. No branch name: the daemon picks one, then
-// renames it after the first message (a given one must be kebab-case).
+// New chat in a fresh worktree of a project (the daemon names its branch, then renames it after the
+// first message), or, with the worktree disabled, in the project's own checkout.
 // The project is remembered; projects' own ＋ buttons use the harness picked here.
 function NewChat() {
   useSyncExternalStore(subscribe, getVersion);
@@ -573,16 +593,17 @@ function NewChat() {
   const [picked, setPicked] = useState(() => localStorage.getItem(projKey(machine)) ?? "");
   const [harness, setHarness] = useState(localStorage.getItem("faden.harness") ?? "claude");
   const [more, setMore] = useState(false);
-  const [name, setName] = useState("");
+  const [noTree, setNoTree] = useState(false);
   const projects = machines[machine].tree.projects;
   const project = projects.find((p) => p.id === picked)?.id ?? projects[0]?.id ?? "";
+  const main = machines[machine].tree.workspaces.find((w) => w.project === project && !w.branch && w.name === "main");
   const submit = (ev: FormEvent) => {
     ev.preventDefault();
     localStorage.setItem(projKey(machine), project);
     localStorage.setItem("faden.machine", String(machine));
     localStorage.setItem("faden.harness", harness);
-    send(machines[machine], { type: "new_workspace", project, name: name.trim(), harness });
-    setName("");
+    if (!noTree) return send(machines[machine], { type: "new_workspace", project, name: "", harness });
+    send(machines[machine], { type: "create", harness, session: null, model: null, permission_mode: "auto", workspace: main!.id });
   };
   return (
     <form id="new" onSubmit={submit}>
@@ -599,9 +620,9 @@ function NewChat() {
         <option>claude</option>
         <option>codex</option>
       </select>
-      <button disabled={!machines[machine].up || !project}>New chat</button>
+      <button disabled={!machines[machine].up || !project || (noTree && !main)}>New chat</button>
       <button type="button" id="more" aria-label="More options" title="More options" onClick={() => setMore(!more)}>{more ? "˄" : "˅"}</button>
-      {more && <input id="branch" placeholder="branch name (optional)" value={name} onChange={(e) => setName(e.target.value)} />}
+      {more && <label id="branch"><input type="checkbox" checked={noTree} onChange={(e) => setNoTree(e.target.checked)} /> disable worktree</label>}
     </form>
   );
 }
@@ -736,7 +757,9 @@ function Compose() {
     const { m, id } = s.current!;
     return (
       <div className="banner">
-        {info.conductor
+        {info.handoff
+          ? "Close this chat in Conductor. Faden will resume it here."
+          : info.conductor
           ? info.running ? `Runs in Conductor on ${m.name}; read-only here.` : `Closed in Conductor on ${m.name}.`
           : info.running ? `Runs in a terminal on ${m.name}; read-only here.` : `Its terminal on ${m.name} has closed.`}
         {/* Reveal acts on the daemon's screen; only the first machine is this one. */}
@@ -745,8 +768,27 @@ function Compose() {
             {info.conductor ? "Show Conductor" : info.running ? "Show terminal" : "Open in terminal"}
           </button>
         )}
-        {!info.running && (
-          <button className="secondary" disabled={!m.up} onClick={() => restore(m, id, "take_over")}>
+        {info.handoff && (
+          <button className="secondary" disabled={!m.up} onClick={() => send(m, { type: "conductor_handoff", chat: id, cancel: true })}>
+            Cancel takeover
+          </button>
+        )}
+        {info.conductor && info.running && !info.handoff && (
+          <>
+            <button className="secondary" disabled={!m.up} onClick={() => send(m, { type: "conductor_handoff", chat: id, reveal: m === machines[0] })}>
+              Take over
+            </button>
+            <button
+              className="secondary"
+              disabled={!m.up}
+              onClick={() => confirm("Fork this conversation in the same workspace? Both chats will share the files.") && send(m, { type: "fork_conductor", chat: id })}
+            >
+              Fork into Faden
+            </button>
+          </>
+        )}
+        {!info.running && !info.handoff && (
+          <button className="secondary" disabled={!m.up} onClick={() => send(m, { type: "take_over", chat: id })}>
             Continue here
           </button>
         )}
@@ -754,7 +796,7 @@ function Compose() {
           <button
             className="secondary"
             disabled={!m.up}
-            onClick={() => confirm(`End ${info.harness} in its terminal and continue this session here?`) && restore(m, id, "take_over", true)}
+            onClick={() => confirm(`End ${info.harness} in its terminal and continue this session here?`) && send(m, { type: "take_over", chat: id, force: true })}
           >
             Take over now
           </button>

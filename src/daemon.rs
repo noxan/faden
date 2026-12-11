@@ -18,7 +18,7 @@ use axum::routing::{get, post};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -228,6 +228,10 @@ pub async fn serve(port: u16, replace: bool, detached: bool) -> anyhow::Result<(
     sweep(port); // after binding: no live daemon owns this port's harnesses
     restore(&daemon)?; // after binding: a second daemon must not start the same agents
     tokio::spawn(discover(daemon.clone()));
+    std::thread::spawn({
+        let d = daemon.clone();
+        move || untry_merged(&d)
+    });
     eprintln!("faden: listening on ws://127.0.0.1:{port}");
     axum::serve(listener, app).await?;
     Ok(())
@@ -396,8 +400,7 @@ async fn connection(mut socket: WebSocket, d: Daemon) {
                                 _ => None,
                             };
                             let is_hold = matches!(msg, ClientMsg::Hold { .. });
-                            // Ending a terminal takes seconds. Waiting here makes this client's
-                            // next message (its subscribe to the taken-over chat) come after.
+                            // Wait for the old terminal runner to stop before starting ours.
                             let ended = match &msg {
                                 ClientMsg::TakeOver { chat, force: true } => {
                                     end_terminal(&d, chat).await
@@ -567,7 +570,24 @@ fn handle(d: &Daemon, msg: ClientMsg, out: &mpsc::UnboundedSender<ServerMsg>) ->
         }
         ClientMsg::Unarchive { chat } => unarchive(d, &chat).err().map(error),
         // `force` was handled in `connection`, before this.
-        ClientMsg::TakeOver { chat, .. } => take_over(d, &chat).err().map(error),
+        ClientMsg::TakeOver { chat, .. } => take_over(d, &chat, false).err().map(error),
+        ClientMsg::ForkConductor { chat } => Some(match fork_conductor(d, &chat) {
+            Ok(chat) => ServerMsg::Created { chat },
+            Err(message) => error(message),
+        }),
+        ClientMsg::ConductorHandoff {
+            chat,
+            cancel,
+            reveal,
+        } => {
+            if let Err(message) = conductor_handoff(d, &chat, cancel) {
+                return Some(error(message));
+            }
+            if reveal && !cancel {
+                return handle(d, ClientMsg::Reveal { chat }, out);
+            }
+            None
+        }
         ClientMsg::SwitchHarness { chat, harness } => {
             switch_harness(d, &chat, harness).err().map(error)
         }
@@ -699,6 +719,7 @@ fn create(
         harness,
         switching: None,
         session,
+        fork_from: None,
         model,
         permission_mode,
         cwd,
@@ -711,16 +732,69 @@ fn create(
         auto_name,
         watch,
         conductor: false,
+        handoff: false,
         todos: vec![],
         commands: vec![],
     };
-    start(d, info, true)
+    start(d, info, Start::New)
 }
 
-/// Start a chat's harness. `check` marks a new chat: the sub-agent limits apply and it joins
-/// the saved list (a restored chat is already on it).
-fn start(d: &Daemon, mut info: ChatInfo, check: bool) -> Result<ChatInfo, String> {
-    let id = info.id.clone();
+#[derive(Clone, Copy)]
+enum Start {
+    New,
+    Restore,
+    Follow { conductor: bool },
+    TakeOver { handoff: bool },
+}
+
+fn start(d: &Daemon, mut info: ChatInfo, mode: Start) -> Result<ChatInfo, String> {
+    // Both discovery and clients can transition a stopped mirror. Hold the lock from the
+    // eligibility check through replacement so neither can start over the other's harness.
+    let mut replacing = matches!(mode, Start::Follow { .. } | Start::TakeOver { .. })
+        .then(|| d.chats.lock().unwrap());
+    let mut previous_live = None;
+    let mut previous_log = None;
+    if let Some(chats) = &replacing {
+        let current = chats.get(&info.id).ok_or(format!("no chat {}", info.id))?;
+        info = current.info.clone();
+        if !info.watch || info.archived {
+            return Ok(info);
+        }
+        match mode {
+            Start::Follow { conductor } if !info.running => info.conductor = conductor,
+            Start::Follow { .. } => return Ok(info),
+            Start::TakeOver { handoff } => {
+                if handoff && !info.handoff {
+                    return Ok(info);
+                }
+                if info.running {
+                    return Err(format!(
+                        "chat {} is still open in its terminal or Conductor; close it there first",
+                        info.id
+                    ));
+                }
+                if !info.cwd.is_dir() {
+                    return Err(format!("folder {} is gone", info.cwd.display()));
+                }
+                info.watch = false;
+                info.conductor = false;
+                info.handoff = false;
+                info.waiting = false;
+                previous_live = Some((current.live.clone(), current.log.len()));
+                previous_log = Some(current.log.clone());
+            }
+            _ => unreachable!(),
+        }
+        info.running = true;
+    }
+    let ChatInfo {
+        id,
+        harness,
+        session,
+        fork_from,
+        parent,
+        ..
+    } = info.clone();
     let events = events_path(d.port, &id);
     // A mirror rebuilds its log from the transcript on every start: that is its source of truth.
     if info.watch {
@@ -728,12 +802,12 @@ fn start(d: &Daemon, mut info: ChatInfo, check: bool) -> Result<ChatInfo, String
     }
     let saved = match info.watch {
         true => Some(vec![]),
-        false => load_log(&events),
+        false => previous_log.or_else(|| load_log(&events)),
     };
     let mut log = saved.unwrap_or_else(|| {
         // No log yet: a resumed chat starts with the session's past turns.
-        let mut log = match &info.session {
-            Some(s) => match info.harness {
+        let mut log = match session.as_ref().or(fork_from.as_ref()) {
+            Some(s) => match harness {
                 Harness::Claude => claude::history(s),
                 Harness::Codex => codex::history(s),
             }
@@ -812,7 +886,9 @@ fn start(d: &Daemon, mut info: ChatInfo, check: bool) -> Result<ChatInfo, String
         }
     }
     let wake = Arc::new(tokio::sync::Notify::new());
-    let (live, _) = broadcast::channel(256);
+    let live = previous_live
+        .as_ref()
+        .map_or_else(|| broadcast::channel(256).0, |(live, _)| live.clone());
     let chat = Chat {
         info: info.clone(),
         log,
@@ -825,14 +901,19 @@ fn start(d: &Daemon, mut info: ChatInfo, check: bool) -> Result<ChatInfo, String
     };
     {
         // Check and insert under one lock, so two spawns at once can't both pass the limit.
-        let mut chats = d.chats.lock().unwrap();
-        if let (Some(p), true) = (&info.parent, check) {
+        let mut chats = replacing.take().unwrap_or_else(|| d.chats.lock().unwrap());
+        if let (Some(p), Start::New) = (&parent, mode) {
             let infos: HashMap<&str, &ChatInfo> =
                 chats.iter().map(|(k, c)| (k.as_str(), &c.info)).collect();
             check_spawn(&infos, p, info.harness, &d.settings)?;
         }
+        if let Some((live, previous_len)) = previous_live {
+            for (index, event) in chat.log.iter().enumerate().skip(previous_len) {
+                let _ = live.send((index as u64 + 1, event.clone()));
+            }
+        }
         chats.insert(id.clone(), chat);
-        if check {
+        if !matches!(mode, Start::Restore) {
             save(d.port, &chats);
         }
         if !info.archived {
@@ -849,6 +930,7 @@ fn launch(d: &Daemon, chat: &Chat) {
         harness,
         session,
         switching,
+        fork_from,
         model,
         permission_mode,
         cwd,
@@ -905,7 +987,8 @@ fn launch(d: &Daemon, chat: &Chat) {
             _ if !cwd.is_dir() => Err(anyhow::anyhow!("folder {} is gone", cwd.display())),
             Harness::Claude => {
                 claude::run(
-                    session,
+                    session.or_else(|| fork_from.clone()),
+                    fork_from.is_some(),
                     history,
                     model,
                     permission_mode,
@@ -919,7 +1002,8 @@ fn launch(d: &Daemon, chat: &Chat) {
             }
             Harness::Codex => {
                 codex::run(
-                    session,
+                    session.or_else(|| fork_from.clone()),
+                    fork_from.is_some(),
                     history.unwrap_or_default(),
                     model,
                     cwd,
@@ -938,6 +1022,7 @@ fn launch(d: &Daemon, chat: &Chat) {
 fn apply_handoff(info: &mut ChatInfo, target: Harness) -> Event {
     let from = std::mem::replace(&mut info.harness, target);
     info.session = None;
+    info.fork_from = None; // a fork's source session belongs to the previous harness
     info.model = None; // model names belong to the previous harness
     info.commands.clear();
     info.busy = false;
@@ -1463,6 +1548,54 @@ fn try_on_main(d: &Daemon, ws: &str, refresh_only: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Undo a try once its branch is merged into the branch main was on, however it got merged.
+/// An undo that would lose main's edits is refused and reported once to the tried chats.
+fn untry_merged(d: &Daemon) {
+    let mut warned = HashSet::new();
+    loop {
+        let tried: Vec<_> = {
+            let tree = d.tree.lock().unwrap();
+            tree.workspaces
+                .iter()
+                .filter_map(|m| {
+                    let t = m.trial.clone()?;
+                    let branch = tree.workspace(&t.workspace)?.branch.clone()?;
+                    Some((m.id.clone(), m.path.clone(), t, branch))
+                })
+                .collect()
+        };
+        for (main, path, t, branch) in tried {
+            if !trial::merged(&path, &t, &branch) {
+                continue;
+            }
+            match try_on_main(d, &main, false) {
+                Ok(()) => {
+                    warned.remove(&main);
+                }
+                Err(e) if warned.insert(main.clone()) => {
+                    let message = format!("{branch} is merged; main still shows its try: {e}");
+                    let chats: Vec<_> = (d.chats.lock().unwrap().values())
+                        .filter(|c| c.info.workspace.as_deref() == Some(&t.workspace))
+                        .map(|c| c.info.id.clone())
+                        .collect();
+                    for c in chats {
+                        record(
+                            d,
+                            &c,
+                            Event::Error {
+                                message: message.clone(),
+                            },
+                        );
+                    }
+                    eprintln!("faden: {message}");
+                }
+                Err(_) => {}
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_secs(5));
+    }
+}
+
 /// `DeleteWorkspace`. Uncommitted work blocks it; unmerged commits don't (the UI asks first).
 fn delete_workspace(d: &Daemon, ws: &str) -> Result<(), String> {
     sync_branch(d, ws); // renamed since the last turn: delete the branch it has now
@@ -1772,7 +1905,13 @@ fn record(d: &Daemon, chat: &str, event: Event) {
         && c.info.auto_name
     {
         c.info.auto_name = false;
-        tokio::spawn(infer_name(d.clone(), chat.to_string(), text.clone()));
+        save_list = true;
+        tokio::spawn(infer_name(
+            d.clone(),
+            chat.to_string(),
+            c.info.name.clone(),
+            text.clone(),
+        ));
     }
     match &event {
         // Turn start/end changes the list, so sidebars can show which chats are working.
@@ -1816,9 +1955,11 @@ fn record(d: &Daemon, chat: &str, event: Event) {
             let _ = d.changed.send(());
         }
         Event::SessionStarted { session_id } => {
-            if c.info.session.as_ref() != Some(session_id) || c.info.switching == Some(c.info.harness)
+            if c.info.session.as_ref() != Some(session_id)
+                || c.info.switching == Some(c.info.harness)
             {
                 c.info.session = Some(session_id.clone());
+                c.info.fork_from = None;
                 if c.info.switching == Some(c.info.harness) {
                     c.info.switching = None;
                 }
@@ -1885,11 +2026,14 @@ fn archive(d: &Daemon, chat: &str) -> Result<(), String> {
     let cwd = {
         let mut chats = d.chats.lock().unwrap();
         let c = chats.get_mut(chat).ok_or(format!("no chat {chat}"))?;
-        if c.info.busy || !c.queue.turns.is_empty() || (c.info.running && c.info.switching.is_some())
+        if c.info.busy
+            || !c.queue.turns.is_empty()
+            || (c.info.running && c.info.switching.is_some())
         {
             return Err(format!("chat {chat} is working; wait until it is idle"));
         }
         c.info.archived = true;
+        c.info.handoff = false;
         c.gate.closed = true;
         c.wake.notify_one();
         let cwd = c.info.cwd.clone();
@@ -1989,8 +2133,6 @@ fn detach_chat(d: &Daemon, chat: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Start the chat afresh from its saved log; subscribers of the old entry must subscribe again.
-/// Only once its terminal has closed: two harnesses on one session would trample each other.
 /// End the terminal `claude` of a mirrored session and wait until its mirror stops, so the chat
 /// can be taken over. A closed terminal is fine; Conductor sessions are refused.
 async fn end_terminal(d: &Daemon, chat: &str) -> Result<(), String> {
@@ -2046,29 +2188,60 @@ async fn end_terminal(d: &Daemon, chat: &str) -> Result<(), String> {
     ))
 }
 
-fn take_over(d: &Daemon, chat: &str) -> Result<(), String> {
-    let mut info = {
-        let chats = d.chats.lock().unwrap();
-        chats
-            .get(chat)
-            .ok_or(format!("no chat {chat}"))?
-            .info
-            .clone()
-    };
-    if !info.watch {
-        return Ok(());
+fn chat_info(d: &Daemon, chat: &str) -> Result<ChatInfo, String> {
+    d.chats
+        .lock()
+        .unwrap()
+        .get(chat)
+        .map(|c| c.info.clone())
+        .ok_or_else(|| format!("no chat {chat}"))
+}
+
+fn fork_conductor(d: &Daemon, chat: &str) -> Result<ChatInfo, String> {
+    let mut info = chat_info(d, chat)?;
+    if !info.watch || !info.conductor || !info.running || info.archived {
+        return Err(format!("chat {chat} is not open in Conductor"));
     }
-    if info.running {
-        return Err(format!(
-            "chat {chat} is still open in its terminal or Conductor; close it there first"
-        ));
+    if !info.cwd.is_dir() {
+        return Err(format!("folder {} is gone", info.cwd.display()));
     }
+    let session = info.session.take().ok_or("no Conductor session id")?;
+    // Fail before creating a new chat if the harness history isn't available locally.
+    match info.harness {
+        Harness::Claude => claude::transcript(&session),
+        Harness::Codex => codex::rollout(&session),
+    }
+    .map_err(|e| format!("cannot fork chat {chat}: {e:#}"))?;
+    info.id = random_hex(4);
+    info.name = format!("{} (fork)", info.name);
+    info.fork_from = Some(session);
+    info.parent = None;
     info.watch = false;
-    info.conductor = false; // faden runs it now: its state comes from its own events
-    info.archived = false;
-    info.running = true;
-    start(d, info, false)?;
-    save(d.port, &d.chats.lock().unwrap());
+    info.conductor = false;
+    info.handoff = false;
+    info.busy = false;
+    info.waiting = false;
+    info.auto_name = false;
+    info.todos.clear();
+    info.commands.clear();
+    start(d, info, Start::New)
+}
+
+fn conductor_handoff(d: &Daemon, chat: &str, cancel: bool) -> Result<(), String> {
+    let mut chats = d.chats.lock().unwrap();
+    let info = &mut chats.get_mut(chat).ok_or(format!("no chat {chat}"))?.info;
+    if !info.watch || !info.conductor || info.archived || info.session.is_none() {
+        return Err(format!("chat {chat} is not a Conductor mirror"));
+    }
+    info.handoff = !cancel;
+    save(d.port, &chats);
+    let _ = d.changed.send(());
+    Ok(())
+}
+
+/// Keep the same log and subscriptions after the mirror's runner stops.
+fn take_over(d: &Daemon, chat: &str, handoff: bool) -> Result<(), String> {
+    start(d, chat_info(d, chat)?, Start::TakeOver { handoff })?;
     Ok(())
 }
 
@@ -2086,7 +2259,7 @@ fn unarchive(d: &Daemon, chat: &str) -> Result<(), String> {
     }
     info.archived = false;
     info.running = true;
-    start(d, info, false)?;
+    start(d, info, Start::Restore)?;
     save(d.port, &d.chats.lock().unwrap());
     Ok(())
 }
@@ -2201,8 +2374,7 @@ fn restore(d: &Daemon) -> anyhow::Result<()> {
     // it from the sidebar. A harness that can't start leaves it listed as stopped.
     for info in infos {
         let id = info.id.clone();
-        // `start` without `check` has nothing to refuse; keep the line in case that changes.
-        if let Err(e) = start(d, revive(info), false) {
+        if let Err(e) = start(d, revive(info), Start::Restore) {
             eprintln!("faden: chat {id} not restored: {e}");
         }
     }
@@ -2213,14 +2385,36 @@ fn restore(d: &Daemon) -> anyhow::Result<()> {
 /// Mirror every Claude Code or Codex session open in a terminal here, read-only, while it stays open.
 async fn discover(d: Daemon) {
     loop {
-        let open = tokio::task::spawn_blocking(|| {
+        let pending: Vec<_> = d
+            .chats
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|c| c.info.handoff && !c.info.running && !c.info.archived)
+            .filter_map(|c| Some((c.info.id.clone(), c.info.session.clone()?)))
+            .collect();
+        let sessions: Vec<_> = pending.iter().map(|(_, session)| session.clone()).collect();
+        let (open, closed) = tokio::task::spawn_blocking(move || {
             let mut open = claude::terminals();
             open.extend(codex::terminals());
             open.extend(crate::conductor::sessions());
-            open
+            let closed = crate::conductor::closed_sessions(&sessions).unwrap_or_else(|e| {
+                eprintln!("faden: {e:#}");
+                Default::default()
+            });
+            (open, closed)
         })
         .await
         .unwrap_or_default();
+        for (chat, session) in pending {
+            if closed.contains(&session)
+                && !open.iter().any(|t| t.session == session)
+                && let Err(message) = take_over(&d, &chat, true)
+            {
+                let _ = conductor_handoff(&d, &chat, true);
+                record(&d, &chat, Event::Error { message });
+            }
+        }
         for t in &open {
             let known = {
                 let chats = d.chats.lock().unwrap();
@@ -2233,10 +2427,14 @@ async fn discover(d: Daemon) {
                 // Not a mirror (faden runs it), archived by a human, or already followed.
                 Some(info) if !info.watch || info.archived || info.running => Ok(()),
                 // Its terminal resumed it: follow again.
-                Some(mut info) => {
-                    info.running = true;
-                    start(&d, info, false).map(|_| save(d.port, &d.chats.lock().unwrap()))
-                }
+                Some(info) => start(
+                    &d,
+                    info,
+                    Start::Follow {
+                        conductor: t.conductor,
+                    },
+                )
+                .map(|_| ()),
                 None => create(
                     &d,
                     t.harness,
@@ -2365,19 +2563,15 @@ fn load_or_create_token() -> anyhow::Result<String> {
     Ok(token)
 }
 
-/// Rename a chat after its first message; on any failure it keeps its ship name.
-async fn infer_name(d: Daemon, chat: String, text: String) {
-    let name_of = || {
-        let chats = d.chats.lock().unwrap();
-        chats.get(&chat).map(|c| c.info.name.clone())
-    };
-    let before = name_of();
+/// Rename a chat after its first message, keeping the ship name if both attempts fail.
+async fn infer_name(d: Daemon, chat: String, before: String, text: String) {
     let prompt = format!(
         "Give the best two-word title for the task in this message to a coding agent. \
          Reply with the two words only.\n\n{}",
         text.chars().take(2000).collect::<String>()
     );
-    let out = tokio::process::Command::new("claude")
+    let mut claude = tokio::process::Command::new("claude");
+    claude
         .args([
             "-p",
             "--model",
@@ -2387,23 +2581,75 @@ async fn infer_name(d: Daemon, chat: String, text: String) {
             "--strict-mcp-config",
             &prompt,
         ])
-        // Not the chat's folder: its CLAUDE.md and hooks have no say in a title.
-        .current_dir(std::env::temp_dir())
         .env_remove("CLAUDECODE")
-        .env_remove("CLAUDE_CODE_ENTRYPOINT")
-        .output()
-        .await;
-    let Ok(out) = out else { return };
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let name = stdout.lines().next().unwrap_or("").trim().trim_matches('"');
-    // Renamed by hand meanwhile: that title stays.
-    if out.status.success() && name_of() == before {
-        let _ = set_name(&d, &chat, name);
+        .env_remove("CLAUDE_CODE_ENTRYPOINT");
+    let name = match request_title(claude).await {
+        Some(name) => Some(name),
+        None => {
+            let mut codex = tokio::process::Command::new("codex");
+            codex.args([
+                "exec",
+                "--model",
+                "gpt-6-luna",
+                "--sandbox",
+                "read-only",
+                "--ephemeral",
+                "--ignore-user-config",
+                "--skip-git-repo-check",
+                "--disable",
+                "shell_tool",
+                "--disable",
+                "hooks",
+                "-c",
+                "approval_policy=\"never\"",
+                "-c",
+                "web_search=\"disabled\"",
+                "-c",
+                "model_reasoning_effort=\"low\"",
+                &prompt,
+            ]);
+            request_title(codex).await
+        }
+    };
+    if let Some(name) = name {
+        let _ = set_name_if_current(&d, &chat, &name, Some(&before));
+    } else {
+        eprintln!("faden: neither Claude Haiku nor Codex Luna returned a title for chat {chat}");
     }
+}
+
+async fn request_title(mut command: tokio::process::Command) -> Option<String> {
+    // Run away from the chat's repo so its instructions and hooks don't affect naming.
+    command
+        .current_dir(std::env::temp_dir())
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let out = tokio::time::timeout(std::time::Duration::from_secs(60), command.output())
+        .await
+        .ok()?
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let name = stdout.trim().trim_matches('"').trim();
+    (name.lines().count() == 1
+        && name.split_whitespace().count() == 2
+        && name.chars().count() <= 60)
+        .then(|| name.to_owned())
 }
 
 /// Retitle a chat; the branch of a worktree it works in alone follows, if it was named after it.
 pub fn set_name(d: &Daemon, chat: &str, name: &str) -> Result<String, String> {
+    set_name_if_current(d, chat, name, None)
+}
+
+fn set_name_if_current(
+    d: &Daemon,
+    chat: &str,
+    name: &str,
+    expected: Option<&str>,
+) -> Result<String, String> {
     let name = name.trim();
     if name.is_empty() || name.chars().count() > 60 {
         return Err("a name has 1 to 60 characters".into());
@@ -2411,6 +2657,9 @@ pub fn set_name(d: &Daemon, chat: &str, name: &str) -> Result<String, String> {
     let (old, ws) = {
         let mut chats = d.chats.lock().unwrap();
         let c = chats.get_mut(chat).ok_or(format!("no chat {chat}"))?;
+        if expected.is_some_and(|expected| c.info.name != expected) {
+            return Err("chat title changed during naming".into());
+        }
         c.info.auto_name = false;
         let old = std::mem::replace(&mut c.info.name, name.to_string());
         let ws = c.info.workspace.clone();
@@ -2604,6 +2853,8 @@ mod tests {
             auto_name: false,
             watch: false,
             conductor: false,
+            handoff: false,
+            fork_from: None,
             todos: vec![],
             commands: vec![],
         }
@@ -2766,11 +3017,11 @@ mod tests {
             },
         );
         assert!(
-            take_over(&d, "w")
+            take_over(&d, "w", false)
                 .unwrap_err()
                 .contains("close it there first")
         );
-        assert!(take_over(&d, "nope").is_err());
+        assert!(take_over(&d, "nope", false).is_err());
     }
 
     #[tokio::test]

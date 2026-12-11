@@ -288,6 +288,7 @@ pub async fn mirror(
 ) -> anyhow::Result<()> {
     let mut path = None; // a new session writes its transcript with its first message
     let mut done = 0; // bytes already emitted, always at a line end
+    let mut closing = false;
     loop {
         if path.is_none() {
             path = find();
@@ -304,8 +305,12 @@ pub async fn mirror(
                 .for_each(&mut emit);
             done = end;
         }
+        if closing {
+            return Ok(());
+        }
         tokio::select! {
-            turn = inbox.recv() => if turn.is_none() { return Ok(()) },
+            // Read once more to catch transcript writes between the last poll and closure.
+            turn = inbox.recv() => closing = turn.is_none(),
             _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {}
         }
     }
@@ -405,6 +410,7 @@ async fn seed_history(
 #[allow(clippy::too_many_arguments)]
 pub async fn run(
     session: Option<String>,
+    fork: bool,
     history: Option<Vec<Message>>,
     model: Option<String>,
     permission_mode: String,
@@ -459,6 +465,9 @@ pub async fn run(
     ]);
     if let Some(s) = &session {
         cmd.args(["--resume", s]);
+        if fork {
+            cmd.arg("--fork-session");
+        }
     }
     if let Some(m) = &model {
         cmd.args(["--model", m]);

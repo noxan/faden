@@ -9,8 +9,10 @@ Run coding agents (Claude Code, Codex) on your machines, together.
     cargo run -- send <chat> "hello"
     cargo run -- watch <chat>
 
-Claude Code and Codex sessions open in a terminal on the daemon's machine (or in Conductor) show up by themselves, read-only,
-until their terminal closes.
+Claude Code and Codex sessions open in a terminal on the daemon's machine or in Conductor show up
+automatically as read-only chats. On an open Conductor chat, **Take over** resumes it here once you
+close it in Conductor. **Fork into Faden** starts a separate conversation with the same history and
+workspace files.
 
 For an idle or stopped chat managed by Faden, choose a harness from the composer's **Agent** dropdown
 or use the switch action in the chat's sidebar menu. The new session starts in the same worktree with the
