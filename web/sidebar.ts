@@ -2,7 +2,7 @@
 // any repo). Chats are what a human works on: workspaces and branches never show. The chat tree is built over the whole view first, so a sub-agent
 // always shows under its parent chat, whatever workspace it works in; only a chat whose parent
 // is outside the current view is top-level.
-export type Tree = { projects: any[]; workspaces: any[] };
+export type Tree = { repos?: any[]; projects: any[]; workspaces: any[] };
 
 export const CHAT_STATUSES = {
   backlog: "Backlog",
