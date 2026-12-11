@@ -25,26 +25,62 @@ fn behind(source: &Path, build: &str) -> Option<u32> {
     if commit == "unknown" {
         return None;
     }
-    // A daemon installed elsewhere may have no source checkout at its build path.
-    let top = git(source, &["rev-parse", "--show-toplevel"]).ok()?;
-    if Path::new(&top) != source.canonicalize().ok()? {
-        return None;
-    }
-    let origin = git(source, &["symbolic-ref", "-q", "refs/remotes/origin/HEAD"]);
-    let branch = origin
-        .as_deref()
-        .ok()
-        .and_then(|r| r.strip_prefix("refs/remotes/origin/"));
-    branch
-        .into_iter()
-        .chain(["main", "master"])
-        .find_map(|branch| {
+    checkout(source)?;
+    branches(source).into_iter().find_map(|branch| {
             let range = format!("{commit}..refs/heads/{branch}");
-            git(source, &["rev-list", "--count", &range, "--"])
-                .ok()?
-                .parse()
-                .ok()
-        })
+        git(source, &["rev-list", "--count", &range, "--"])
+            .ok()?
+            .parse()
+            .ok()
+    })
+}
+
+/// The build's own checkout; a daemon installed elsewhere may have none at its build path.
+fn checkout(source: &Path) -> Option<()> {
+    let top = git(source, &["rev-parse", "--show-toplevel"]).ok()?;
+    (Path::new(&top) == source.canonicalize().ok()?).then_some(())
+}
+
+/// Default branch candidates: origin's HEAD first, then main and master.
+fn branches(source: &Path) -> Vec<String> {
+    let origin = git(source, &["symbolic-ref", "-q", "refs/remotes/origin/HEAD"]);
+    let head = origin
+        .ok()
+        .and_then(|r| r.strip_prefix("refs/remotes/origin/").map(str::to_owned));
+    head.into_iter()
+        .chain(["main".into(), "master".into()])
+        .collect()
+}
+
+/// Pull the build's checkout and rebuild this binary. `Ok(true)`: a newer binary is in place.
+/// Only a clean checkout on its default branch: a dev worktree is left alone.
+pub fn update() -> Result<bool, String> {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"));
+    checkout(source).ok_or("no source checkout")?;
+    let branch = git(source, &["symbolic-ref", "-q", "--short", "HEAD"])?;
+    if !branches(source).contains(&branch) {
+        return Ok(false);
+    }
+    if !git(source, &["status", "--porcelain"])?.is_empty() {
+        return Ok(false);
+    }
+    git(source, &["pull", "--ff-only", "--quiet"])?;
+    if git(source, &["rev-parse", "--short=7", "HEAD"])? == COMMIT {
+        return Ok(false);
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let release = exe.parent().is_some_and(|dir| dir.ends_with("release"));
+    let status = std::process::Command::new("cargo")
+        .arg("build")
+        .args(release.then_some("--release"))
+        .current_dir(source)
+        .stdout(std::process::Stdio::null()) // the daemon log gets cargo's stderr
+        .status()
+        .map_err(|e| format!("cargo: {e}"))?;
+    if !status.success() {
+        return Err(format!("cargo build: {status}"));
+    }
+    Ok(true)
 }
 
 #[cfg(test)]

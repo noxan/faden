@@ -275,6 +275,10 @@ pub async fn serve(port: u16, replace: bool, detached: bool) -> anyhow::Result<(
         move || untry_merged(&d)
     });
     tokio::spawn(refresh_pull_requests(daemon.clone()));
+    std::thread::spawn({
+        let d = daemon.clone();
+        move || auto_update(&d)
+    });
     eprintln!("faden: listening on ws://127.0.0.1:{port}");
     axum::serve(listener, app).await?;
     Ok(())
@@ -345,6 +349,35 @@ fn shutdown(d: Daemon) {
     crate::remote::close();
     eprintln!("faden: exiting for the new daemon");
     std::process::exit(0);
+}
+
+/// Pull and rebuild the daemon's own checkout every 10 minutes; once rebuilt, restart into the
+/// new binary when no turn is running. An outdated daemon rejects newer clients' messages.
+fn auto_update(d: &Daemon) {
+    loop {
+        std::thread::sleep(Duration::from_secs(600));
+        match crate::version::update() {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(e) => {
+                eprintln!("faden: auto-update: {e}");
+                continue;
+            }
+        }
+        while d.chats.lock().unwrap().values().any(|c| c.info.busy) {
+            std::thread::sleep(Duration::from_secs(10));
+        }
+        eprintln!("faden: auto-update: restarting into the new build");
+        // `serve --replace` asks this daemon to exit, under launchd or detached alike.
+        let restart = std::env::current_exe().and_then(|exe| {
+            std::process::Command::new(exe)
+                .args(["--port", &d.port.to_string(), "serve", "--replace"])
+                .status()
+        });
+        if let Err(e) = restart {
+            eprintln!("faden: auto-update: {e}");
+        }
+    }
 }
 
 /// Stop harnesses a killed daemon left behind; they would work on beside the resumed ones.
