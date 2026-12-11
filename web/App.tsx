@@ -17,6 +17,12 @@ import { versionStatus } from "./version";
 function Nav() {
   const [archive, setArchive] = useState(false);
   const [status, setStatus] = useState<ChatStatus | "all">("all");
+  const [folded, setFolded] = useState<string[]>(() => JSON.parse(localStorage.getItem("faden.folded") ?? "[]"));
+  const fold = (id: string) => setFolded((f) => {
+    const next = f.includes(id) ? f.filter((x) => x !== id) : [...f, id];
+    localStorage.setItem("faden.folded", JSON.stringify(next));
+    return next;
+  });
   // Right-click menu: where, and its items.
   const [menu, setMenu] = useState<{
     x: number; y: number;
@@ -63,6 +69,8 @@ function Nav() {
             const pr = m.pullRequests[c.id];
             const currentStatus = effectiveStatus(c);
             const review = currentStatus === "in_review" && pr?.result === "found" ? pr : null;
+            const children = kids(c);
+            const isFolded = folded.includes(c.id);
             return <Fragment key={c.id}>
               <div
                 className={`chat${isOpen(m, c.id) ? " on" : ""}${c.archived ? " archived" : ""}${c.waiting ? " waiting" : ""}`}
@@ -103,6 +111,19 @@ function Nav() {
                   }
                 }}
               >
+                {children.length > 0 && (
+                  // Sits in the └ slot (or the indent at top level); shown on hover, or always while folded.
+                  <button
+                    className={`fold${isFolded ? " folded" : ""}`}
+                    style={{ left: `${10 + depth * 18}px` }}
+                    aria-expanded={!isFolded}
+                    aria-label={`${isFolded ? "Expand" : "Collapse"} ${c.name || c.id}`}
+                    title={isFolded ? `Show ${children.length} sub-agent${children.length > 1 ? "s" : ""}` : "Collapse"}
+                    onClick={(e) => (e.stopPropagation(), fold(c.id))}
+                  >
+                    {isFolded ? "▸" : "▾"}
+                  </button>
+                )}
                 {depth > 0 && <span className="branch">└</span>}
                 <Dot state={c.archived || !c.running ? "stopped" : c.waiting ? "waiting" : c.busy || c.switching ? "working" : "idle"} external={c.watch} status={currentStatus} />
                 <AgentEmoji id={c.id} />
@@ -131,7 +152,7 @@ function Nav() {
                   {c.archived ? "↺" : "×"}
                 </button>
               </div>
-              {kids(c).map((k) => row(k, depth + 1))}
+              {!isFolded && children.map((k) => row(k, depth + 1))}
             </Fragment>;
           };
           // A group header with an optional ＋ (hidden in the archived view).
