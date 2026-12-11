@@ -3,14 +3,16 @@
 
 use crate::proto::ChatInfo;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 /// A git folder the user added (its main checkout).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Repo {
     pub id: String,
     pub path: PathBuf,
-    /// `https://github.com/owner/repo` when origin is on GitHub; filled when listing, never stored.
+    /// `https://github.com/owner/repo` when origin is on GitHub; filled when listing (cached), never stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub github: Option<String>,
 }
@@ -21,6 +23,9 @@ pub struct Project {
     pub id: String,
     pub name: String,
     pub repos: Vec<String>,
+    /// The user's GitHub page for it, overriding its repo's origin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github: Option<String>,
 }
 
 /// One folder on one branch; `main` is the repo's own checkout (branch `None`).
@@ -92,6 +97,7 @@ impl Tree {
             id: project.clone(),
             name: folder_name(repo),
             repos: vec![repo_id],
+            github: None,
         });
         self.workspaces.push(Workspace {
             id: new_id(),
@@ -278,9 +284,14 @@ pub fn git_env(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<String
 }
 
 /// Ask git where `dir` is; `None` for a folder outside any repo (or gone).
-/// The GitHub page of `repo`'s origin, if it is on GitHub.
+/// The GitHub page of `repo`'s origin, if it is on GitHub. Cached per daemon run.
 pub fn github_of(repo: &Path) -> Option<String> {
-    github_url(&git(repo, &["remote", "get-url", "origin"]).ok()?)
+    static CACHE: Mutex<BTreeMap<PathBuf, Option<String>>> = Mutex::new(BTreeMap::new());
+    let mut cache = CACHE.lock().unwrap();
+    cache
+        .entry(repo.into())
+        .or_insert_with(|| github_url(&git(repo, &["remote", "get-url", "origin"]).ok()?))
+        .clone()
 }
 
 /// `git@github.com:o/r.git`, `https://github.com/o/r`, `ssh://git@github.com/o/r.git` → `https://github.com/o/r`.
