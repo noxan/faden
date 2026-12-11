@@ -776,6 +776,15 @@ fn start(d: &Daemon, mut info: ChatInfo, mode: Start) -> Result<ChatInfo, String
                 if !info.cwd.is_dir() {
                     return Err(format!("folder {} is gone", info.cwd.display()));
                 }
+                // A terminal closed before its first message left nothing to resume: start fresh.
+                if let Some(s) = &info.session
+                    && match info.harness {
+                        Harness::Claude => claude::transcript(s).is_err(),
+                        Harness::Codex => codex::rollout(s).is_err(),
+                    }
+                {
+                    info.session = None;
+                }
                 info.watch = false;
                 info.conductor = false;
                 info.handoff = false;
