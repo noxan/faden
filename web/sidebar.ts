@@ -35,7 +35,9 @@ export function sidebar(list: any[], tree: Tree, archive: boolean) {
       workspaces: tree.workspaces
         .filter((w) => w.project === p.id)
         .map((w) => ({ w, roots: roots.filter((c) => c.workspace === w.id) }))
-        .filter((x) => x.roots.length),
+        .filter((x) => x.roots.length)
+        // Headerless (single-chat) workspaces first: after a header they would look like its chats.
+        .sort((a, b) => +(a.roots.length > 1) - +(b.roots.length > 1)),
     }))
     // Live view: every project, empty or not, to start chats in.
     .filter((x) => x.workspaces.length || !archive);

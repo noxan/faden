@@ -13,6 +13,7 @@ const tree = {
 const c = (id: string, workspace?: string, parent?: string, archived = false) => ({ id, workspace, parent, archived });
 const list = [
   c("top", "main"),
+  c("top2", "main"),
   c("sub", "spawned", "top"),
   c("grand", "spawned", "sub"),
   c("done", "spawned", "top", true), // archived, parent live: top-level in the archived view
@@ -33,7 +34,7 @@ test("every chat shows once, sub-agents under their parent", () => {
   const archived = sidebar(list, tree, true);
   expect([...flat(live), ...flat(archived)].sort()).toEqual(list.map((c) => c.id).sort());
   expect(live.projects.map((x) => [x.p.id, x.workspaces.map((w) => [w.w.id, w.roots.map((c) => c.id)])])).toEqual([
-    ["p", [["main", ["top"]], ["spawned", ["human"]]]], // feat: no chats, not shown
+    ["p", [["spawned", ["human"]], ["main", ["top", "top2"]]]], // feat: no chats, not shown; headed main last
     ["e", []], // empty: listed to start chats in
   ]);
   expect(live.kids({ id: "top" }).map((c) => c.id)).toEqual(["sub"]);
