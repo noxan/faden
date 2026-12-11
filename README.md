@@ -11,6 +11,12 @@ Run coding agents (Claude Code, Codex) on your machines, together.
 Claude Code sessions open in a terminal on the daemon's machine show up by themselves, read-only,
 until their terminal closes.
 
+Try on main: `faden try <chat>` makes the repo's main checkout show that chat's worktree exactly (its
+HEAD, uncommitted and untracked changes) so you can build it there; run it again to refresh, and
+`faden try <chat> --undo` puts main back (branch, edits and all). Main's own edits are stashed meanwhile;
+edits made on main while trying block the undo until committed or discarded. The web sidebar has the same
+as "Try on main" / "Refresh" / "Undo".
+
 Web: `bun install` once, then `bun dev`, then open `http://localhost:3000/#token=$(cat ~/.faden/token)`.
 
 Other machines (Iroh, end-to-end encrypted, direct where the network allows, else via a relay):
