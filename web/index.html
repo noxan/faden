@@ -15,7 +15,7 @@
   nav .org { width: 14px; height: 14px; border-radius: 3px; vertical-align: -2px; margin-right: 5px; }
   #settings .usage { margin-bottom: 4px; } #settings .usage .hot { color: light-dark(#b07800, #e0b040); font-weight: 600; }
   nav .chat { display: flex; align-items: center; white-space: pre; position: relative; }
-  nav .chevron { opacity: 0; transition: opacity 0.15s ease; } nav :hover > button > .chevron, nav button:focus-visible > .chevron { opacity: 1; }
+  nav .chevron { opacity: 0; } nav :hover > button > .chevron, nav button:focus-visible > .chevron { opacity: 1; }
   /* Project and machine chevrons hang in the left gutter like a chat row's fold, so labels keep their place. */
   nav .project, nav .machine { position: relative; padding-left: 22px; } nav .project .chevron, nav .machine .chevron { position: absolute; left: 6px; top: 50%; translate: 0 -50%; width: 11px; height: 11px; color: #999; }
   nav .fold { position: absolute; width: 18px; padding: 0; border: 0; background: none; color: #999; font: inherit; cursor: pointer; opacity: 0; }
@@ -37,10 +37,10 @@
   .submenu { position: relative; padding: 0; }
   .submenu > .menu { display: none; position: absolute; left: 100%; top: -5px; white-space: nowrap; }
   .submenu:hover > .menu, .submenu:focus-within > .menu { display: block; }
-  .rm { margin-left: auto; border: none; background: none; cursor: pointer; opacity: 0; transition: opacity 0.15s ease; }
+  .rm { margin-left: auto; border: none; background: none; cursor: pointer; opacity: 0; }
   nav .chat.archived { color: #999; }
   nav .chat:hover .rm, .rm:focus-visible { opacity: 0.6; }
-  nav .rm:hover:not(:disabled) { opacity: 1; }
+  nav .rm:hover:not(:disabled) { opacity: 1; transition: opacity 0.15s ease; } /* only brightening fades; showing and hiding is instant */
   .branch { flex-shrink: 0; width: 18px; color: #999; }
   .agent-emoji { display: inline-block; flex-shrink: 0; width: 1.25em; margin-right: 4px; text-align: center; }
   nav .agent-emoji { margin-right: 1ch; }
