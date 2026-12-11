@@ -108,6 +108,9 @@ pub enum Event {
         /// That sub-agent needs a human to decide or act.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         attention: bool,
+        /// The human who wrote it, if not the owner (members only).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
     },
     /// A queued message deleted before its turn started.
     Unqueued {
@@ -123,6 +126,9 @@ pub enum Event {
         /// That sub-agent needs a human to decide or act.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         attention: bool,
+        /// The human who wrote it, if not the owner (members only).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
     },
     SessionStarted {
         session_id: String,
@@ -247,6 +253,7 @@ mod tests {
             text: "hi".into(),
             from: Some("a".into()),
             attention: true,
+            by: None,
         };
         assert_eq!(serde_json::from_str::<Event>(new).unwrap(), event);
         assert_eq!(serde_json::to_string(&event).unwrap(), new);

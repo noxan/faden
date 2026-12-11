@@ -8,6 +8,7 @@ mod github;
 mod handoff;
 mod install;
 mod mcp;
+mod members;
 mod proto;
 #[cfg(feature = "iroh")]
 mod remote;

@@ -350,6 +350,7 @@ pub fn history_from(transcript: &str) -> Vec<Event> {
                         text: text.into(),
                         from: None,
                         attention: false,
+                        by: None,
                     };
                     // A slash command and its output write no `turn_duration`: each closes its own
                     // turn. One that prompts the model reopens it, and `turn_duration` ends that.
@@ -470,6 +471,7 @@ pub async fn run(
     let deny = serde_json::json!({"permissions": {"deny": [
         "Read(~/.faden/token)",
         "Read(~/.faden/*/mcp/**)",
+        "Bash(faden member:*)", // minting members needs the human token too
     ]}});
     cmd.arg("--mcp-config").arg(mcp_file);
     cmd.args([
@@ -754,6 +756,7 @@ mod tests {
                     text: "hi".into(),
                     from: None,
                     attention: false,
+                    by: None,
                 },
                 Event::ToolStarted {
                     id: "t1".into(),
@@ -774,6 +777,7 @@ mod tests {
                     text: "<command-name>/mcp</command-name>".into(),
                     from: None,
                     attention: false,
+                    by: None,
                 },
                 Event::TurnCompleted { usage: None },
                 Event::User {
@@ -781,6 +785,7 @@ mod tests {
                     text: "<local-command-stdout>ok</local-command-stdout>".into(),
                     from: None,
                     attention: false,
+                    by: None,
                 },
                 Event::TurnCompleted { usage: None },
             ]
