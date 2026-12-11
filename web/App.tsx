@@ -3,7 +3,7 @@ import { marked } from "marked";
 import DOMPurify from "dompurify";
 import { board, nextStatus, stateOf, type Todo, todoRows } from "./board";
 import { group } from "./group";
-import { slash } from "./slash";
+import { slash, suggest } from "./slash";
 import { away, onMain, sidebar, tryActions } from "./sidebar";
 import { type Ev, type Usage, PAGE, editOutbox, getVersion, isOpen, machines, open, outbox, post, restore, s, send, showSettings, subscribe } from "./store";
 
@@ -651,6 +651,7 @@ function Compose() {
   const [text, setText] = useState(sessionStorage.getItem("faden.draft") ?? "");
   sessionStorage.setItem("faden.draft", text); // a reload keeps the unsent message
   const [files, setFiles] = useState<File[]>([]);
+  const [pick, setPick] = useState({ i: 0, closed: false }); // reset by every keystroke
   const picker = useRef<HTMLInputElement>(null);
   const add = (list: FileList | null | undefined) => list?.length && setFiles((fs) => [...fs, ...list]);
   // Files dropped anywhere on the page go with the next message.
@@ -681,6 +682,9 @@ function Compose() {
   };
   // An archived chat takes no messages: say so, and offer the way back instead of a dead box.
   const info = s.current && s.current.m.list.find((c) => c.id === s.current!.id);
+  const names = pick.closed ? [] : suggest(text, info?.commands);
+  const at = Math.min(pick.i, names.length - 1);
+  const complete = (n: string) => setText(`/${n} `);
   if (info?.archived) {
     const { m, id } = s.current!;
     return (
@@ -735,6 +739,15 @@ function Compose() {
           ))}
         </div>
       )}
+      {names.length > 0 && (
+        <div id="suggest" role="listbox" aria-label="commands">
+          {names.map((n, i) => (
+            <div key={n} id={`cmd-${n}`} role="option" aria-selected={i === at} onMouseDown={(e) => (e.preventDefault(), complete(n))}>
+              /{n}
+            </div>
+          ))}
+        </div>
+      )}
       <form onSubmit={submit}>
         <button type="button" id="attach" aria-label="attach files" title="attach files" onClick={() => picker.current!.click()}>
           +
@@ -755,10 +768,18 @@ function Compose() {
           autoFocus
           rows={Math.min(8, text.split("\n").length)}
           value={text}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => (setText(e.target.value), setPick({ i: 0, closed: false }))}
+          aria-controls={names.length ? "suggest" : undefined}
+          aria-activedescendant={names.length ? `cmd-${names[at]}` : undefined}
           onPaste={(e) => add(e.clipboardData.files)}
           // Enter sends, Shift+Enter breaks the line (and Enter that picks an IME candidate does nothing).
           onKeyDown={(e) => {
+            if (names.length) {
+              const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+              if (step) return e.preventDefault(), setPick({ i: (at + step + names.length) % names.length, closed: false });
+              if (e.key === "Escape") return setPick({ i: 0, closed: true });
+              if ((e.key === "Tab" && !e.shiftKey) || (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing)) return e.preventDefault(), complete(names[at]);
+            }
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
               e.currentTarget.form!.requestSubmit();
