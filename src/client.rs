@@ -137,7 +137,7 @@ pub async fn rm(port: u16, chat: String) -> anyhow::Result<()> {
 pub async fn try_on_main(port: u16, chat: String, undo: bool) -> anyhow::Result<()> {
     let mut conn = Conn::open(port, false).await?;
     conn.send(ClientMsg::List).await?;
-    let ServerMsg::Chats { chats, tree } = conn.recv().await? else {
+    let ServerMsg::Chats { chats, tree, .. } = conn.recv().await? else {
         bail!("unexpected reply");
     };
     let ws = chats
