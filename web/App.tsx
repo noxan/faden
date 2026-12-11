@@ -151,7 +151,7 @@ function Nav() {
                   }}
                 >
                   {c.archived ? "↺" : (
-                    <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <svg viewBox="0 0 16 16" width="12" height="12" style={{ verticalAlign: "middle" }} fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                       <rect x="1.5" y="2.5" width="13" height="3.5" rx="0.8" />
                       <path d="M2.8 6v6.7a.8.8 0 0 0 .8.8h8.8a.8.8 0 0 0 .8-.8V6M6.5 9h3" />
                     </svg>
