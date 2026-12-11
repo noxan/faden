@@ -235,17 +235,15 @@ function Ask({ e, allowed, offline, answer }: {
 // Rate-limit usage of one harness's account: warn color from 80%.
 function UsageLine({ u, machine }: { u: Usage; machine: string }) {
   const cell = (label: string, w: Usage["five_hour"]) =>
-    w && (
-      <span className={w.pct >= 80 ? "hot" : ""}>
-        {label} {Math.round(w.pct)}%
-      </span>
-    );
+    <span className={w && w.pct >= 80 ? "hot" : ""}>
+      {label} {w ? `${Math.round(w.pct)}%` : "–"}
+    </span>;
   const reset = (label: string, w: Usage["five_hour"]) =>
     w?.resets_at ? `${label} resets ${new Date(w.resets_at * 1000).toLocaleString()}` : "";
   return (
     <div className="usage" title={[reset("5h", u.five_hour), reset("week", u.weekly)].filter(Boolean).join("\n")}>
       {machine && `${machine}: `}{u.harness} {cell("5h", u.five_hour)}
-      {u.five_hour && u.weekly && " · "}
+      {" · "}
       {cell("wk", u.weekly)}
     </div>
   );
@@ -644,9 +642,11 @@ function Settings() {
         <input placeholder="~/workspace/project" required value={path} onChange={(e) => setPath(e.target.value)} />
         <button disabled={!machines[machine].up}>Add project</button>
       </form>
-      {machines.some((m) => m.usage.length > 0) && <h3>Usage</h3>}
+      <h3>Usage</h3>
       {machines.map((m) =>
-        m.usage.map((u) => <UsageLine key={m.name + u.harness} u={u} machine={m.name} />),
+        ["claude", "codex"].map((harness) => (
+          <UsageLine key={m.name + harness} u={m.usage.find((u) => u.harness === harness) ?? { harness, five_hour: null, weekly: null }} machine={m.name} />
+        )),
       )}
     </div>
   );
