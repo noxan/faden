@@ -609,7 +609,7 @@ function Settings() {
       </form>
       {machines.some((m) => m.usage.length > 0) && <h3>Usage</h3>}
       {machines.map((m) =>
-        m.usage.map((u) => <UsageLine key={m.name + u.harness} u={u} machine={machines.length > 1 ? m.name : ""} />),
+        m.usage.map((u) => <UsageLine key={m.name + u.harness} u={u} machine={m.name} />),
       )}
     </div>
   );
