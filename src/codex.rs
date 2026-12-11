@@ -586,7 +586,7 @@ pub async fn run<F: Future<Output = bool>>(
             ("turn/start", json!({"threadId": thread_id, "input": input}))
         };
         let started = rpc.call(method, params, emit, ask).await?;
-        let turn_id = started["turn"]["id"].clone(); // null for compaction: an interrupt is a no-op
+        let mut turn_id = started["turn"]["id"].clone(); // compaction answers {}: its id comes with turn/started
 
         // Usage arrives in its own notification just before turn/completed.
         let mut usage = None;
@@ -603,6 +603,9 @@ pub async fn run<F: Future<Output = bool>>(
                     continue;
                 }
             };
+            if v["method"] == "turn/started" && turn_id.is_null() {
+                turn_id = v["params"]["turn"]["id"].clone();
+            }
             if v["method"] == "thread/tokenUsage/updated" {
                 usage = Some(v["params"]["tokenUsage"]["last"].clone());
             }

@@ -13,6 +13,7 @@ test("suggestions complete a lone /prefix from faden's and the harness's command
   expect(suggest("/ar")).toEqual(["archive"]);
   expect(suggest("/", ["compact", "stop"])).toEqual(["stop", "archive", "compact"]);
   expect(suggest("/c", ["compact", "context"])).toEqual(["compact", "context"]);
+  expect(suggest("/review-", ["review-loop", "ponytail:ponytail"])).toEqual(["review-loop"]);
   expect(suggest("/stop")).toEqual([]);
   expect(suggest("/stop ")).toEqual([]);
   expect(suggest("hi /c", ["compact"])).toEqual([]);
