@@ -1338,13 +1338,16 @@ export function App() {
   badge(machines.flatMap((m) => m.list), down.length > 0);
   // The sidebar is resizable (CSS resize); remember the width the user dragged it to.
   const nav = useRef<HTMLElement>(null);
+  // A guest's join screen has no sidebar; it appears once they joined.
+  const joining = machines.some((m) => isInvite(m.token));
   useEffect(() => {
-    const el = nav.current!;
+    const el = nav.current;
+    if (!el) return;
     el.style.width = localStorage.getItem("faden.nav") ?? "";
     const ro = new ResizeObserver(() => localStorage.setItem("faden.nav", el.style.width));
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [joining]);
   // ⌘B tries the open chat's worktree on main, and undoes that when pressed again. ⌘B, as no Ardia menu item uses B (⌘R is reload, ⌘E Use Selection for Find).
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
