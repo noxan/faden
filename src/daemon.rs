@@ -3353,7 +3353,6 @@ fn save_members(port: u16, members: &[Stored]) {
     write_atomic(&members_path(port), &json);
 }
 
-/// Share `scope` with a new member; returns their name and token (kept only as a hash).
 /// The remote link for a new member: `None` unless Iroh is on and the daemon has its key.
 fn invite_link(d: &Daemon, name: &str, token: &str) -> Option<String> {
     #[cfg(feature = "iroh")]
@@ -3370,6 +3369,7 @@ fn invite_link(d: &Daemon, name: &str, token: &str) -> Option<String> {
     None
 }
 
+/// Share `scope` with a new member; returns their name and token (kept only as a hash).
 fn add_member(
     d: &Daemon,
     name: String,
