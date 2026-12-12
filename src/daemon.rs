@@ -352,6 +352,9 @@ async fn bind(port: u16, replace: bool) -> anyhow::Result<tokio::net::TcpListene
 
 /// Stop every harness, then exit. The log and queue are already on disk.
 fn shutdown(d: Daemon) {
+    // Before the lock: closing needs the runtime's workers, and they block on `chats`.
+    #[cfg(feature = "iroh")]
+    crate::remote::close();
     let _chats = d.chats.lock().unwrap(); // held until exit: the dying harnesses record nothing
     // SIGTERM, not kill: a harness then stops its running tools too. Left alone, it would
     // finish its turn beside the resumed one.
@@ -360,8 +363,6 @@ fn shutdown(d: Daemon) {
         .status();
     // ponytail: fixed grace period; poll the children if a harness needs longer.
     std::thread::sleep(std::time::Duration::from_secs(1));
-    #[cfg(feature = "iroh")]
-    crate::remote::close();
     eprintln!("faden: exiting for the new daemon");
     std::process::exit(0);
 }
