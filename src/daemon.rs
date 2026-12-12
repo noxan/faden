@@ -2078,6 +2078,7 @@ fn new_workspace(
             path,
             parent_chat: None,
             trial: None,
+            pr: None,
         });
         save_tree(d.port, &tree);
     }
@@ -2547,6 +2548,14 @@ fn record(d: &Daemon, chat: &str, event: Event) {
             text.chars().take(2000).collect::<String>()
         );
         start_naming(d, c, prompt, None);
+    }
+    if let Event::ToolFinished { id, output, .. } = &event
+        && let Some(ws) = c.info.workspace.clone()
+        && c.log.iter().any(
+            |e| matches!(e, Event::ToolStarted { id: i, name, .. } if i == id && name == "Bash"),
+        )
+    {
+        note_pr(d, &ws, output);
     }
     match &event {
         // Turn start/end changes the list, so sidebars can show which chats are working.
@@ -3332,21 +3341,30 @@ fn review_directory<'a>(chat: &'a ChatInfo, tree: &'a Tree) -> Option<&'a Path> 
 
 async fn refresh_pull_requests(d: Daemon) {
     loop {
-        let paths: HashSet<_> = {
+        // Each folder with the PR its workspace remembered, if any.
+        let paths: HashMap<PathBuf, Option<String>> = {
             let tree = d.tree.lock().unwrap();
             d.chats
                 .lock()
                 .unwrap()
                 .values()
-                .filter_map(|c| review_directory(&c.info, &tree).map(Path::to_path_buf))
+                .filter_map(|c| {
+                    let dir = review_directory(&c.info, &tree)?;
+                    let pr = c
+                        .info
+                        .workspace
+                        .as_deref()
+                        .and_then(|id| tree.workspace(id)?.pr.clone());
+                    Some((dir.to_path_buf(), pr))
+                })
                 .collect()
         };
         let due: Vec<_> = {
             let mut cache = d.pull_requests.lock().unwrap();
-            cache.retain(|dir, _| paths.contains(dir));
+            cache.retain(|dir, _| paths.contains_key(dir));
             paths
                 .into_iter()
-                .filter(|dir| {
+                .filter(|(dir, _)| {
                     cache
                         .get(dir)
                         .is_none_or(|(at, _)| at.elapsed() >= Duration::from_secs(30))
@@ -3354,8 +3372,11 @@ async fn refresh_pull_requests(d: Daemon) {
                 .collect()
         };
         let lookups = stream::iter(due)
-            .map(|dir| async {
-                let result = github::pull_request(&dir).await;
+            .map(|(dir, pr)| async move {
+                let mut result = github::pull_request(&dir, None).await;
+                if let (PullRequestLookup::Missing, Some(url)) = (&result, &pr) {
+                    result = github::pull_request(&dir, Some(url)).await;
+                }
                 (dir, result)
             })
             .buffer_unordered(4);
@@ -4033,6 +4054,32 @@ fn alone(chats: &HashMap<String, Chat>, chat: &str, ws: Option<&str>) -> bool {
 /// Follow a `git branch -m` done outside faden: the workspace record, and the title of a lone
 /// chat that was still named after the branch. Switching to another branch is not followed:
 /// `DeleteWorkspace` force-deletes the recorded one.
+/// Remember a PR of the workspace's repo that a command printed, unless the workspace has one.
+// ponytail: a heuristic for agents that work elsewhere; the first URL printed wins.
+fn note_pr(d: &Daemon, ws: &str, output: &str) {
+    let mut tree = d.tree.lock().unwrap();
+    let Some(w) = tree
+        .workspace(ws)
+        .filter(|w| w.pr.is_none() && w.branch.is_some())
+    else {
+        return;
+    };
+    let Some(repo) = (tree.projects.iter().find(|p| p.id == w.project))
+        .and_then(|p| tree.repos.iter().find(|r| p.repos.contains(&r.id)))
+        .and_then(|r| github_of(&r.path))
+    else {
+        return;
+    };
+    let Some(url) = github::pr_urls(output, &repo).into_iter().next() else {
+        return;
+    };
+    if let Some(w) = tree.workspaces.iter_mut().find(|w| w.id == ws) {
+        w.pr = Some(url);
+        save_tree(d.port, &tree);
+        let _ = d.changed.send(());
+    }
+}
+
 fn sync_branch(d: &Daemon, ws: &str) {
     let (from, to) = {
         let mut tree = d.tree.lock().unwrap();
@@ -4337,6 +4384,7 @@ mod tests {
             path: "/kid".into(),
             parent_chat: Some("root".into()),
             trial: None,
+            pr: None,
         }];
         let one = Settings {
             max_subagents: 1,
@@ -4576,6 +4624,7 @@ mod tests {
             path: wt.clone(),
             parent_chat: None,
             trial: None,
+            pr: None,
         }];
         let add = |id: &str, name: &str| {
             let mut i = info(id, None, true);
@@ -4677,6 +4726,7 @@ mod tests {
             path: path.into(),
             parent_chat: None,
             trial: None,
+            pr: None,
         };
         let d = Daemon {
             chats: Default::default(),

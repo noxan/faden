@@ -40,14 +40,12 @@ struct GitHubPullRequest {
     review_decision: Option<String>,
 }
 
-pub async fn pull_request(dir: &Path) -> PullRequestLookup {
+/// The PR of `dir`'s branch, or of `url` when given.
+pub async fn pull_request(dir: &Path, url: Option<&str>) -> PullRequestLookup {
     let output = Command::new("gh")
-        .args([
-            "pr",
-            "view",
-            "--json",
-            "number,url,state,isDraft,reviewDecision",
-        ])
+        .args(["pr", "view"])
+        .args(url)
+        .args(["--json", "number,url,state,isDraft,reviewDecision"])
         .current_dir(dir)
         .env_remove("GH_REPO")
         .env("GH_PROMPT_DISABLED", "1")
@@ -65,6 +63,22 @@ pub async fn pull_request(dir: &Path) -> PullRequestLookup {
     } else {
         PullRequestLookup::Unavailable
     }
+}
+
+/// PR URLs of `repo` (`https://github.com/o/r`) in `text`, in order.
+// ponytail: a heuristic; any URL a tool prints counts, even one only mentioned.
+pub fn pr_urls(text: &str, repo: &str) -> Vec<String> {
+    let prefix = format!("{repo}/pull/");
+    text.match_indices(&prefix)
+        .filter(|(i, _)| !text[..*i].ends_with(|c: char| c.is_alphanumeric() || c == '.'))
+        .filter_map(|(i, _)| {
+            let digits: String = text[i + prefix.len()..]
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
+            (!digits.is_empty()).then(|| format!("{prefix}{digits}"))
+        })
+        .collect()
 }
 
 fn parse_pull_request(json: &[u8]) -> PullRequestLookup {
@@ -97,6 +111,15 @@ fn parse_pull_request(json: &[u8]) -> PullRequestLookup {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pr_urls_keep_only_this_repo() {
+        let repo = "https://github.com/a/vera";
+        let out = "see https://github.com/a/vera-x/pull/1 https://github.com/b/vera/pull/2\n\
+                   https://github.com/a/vera/pull/1933\nhttps://github.com/a/vera/pull/x";
+        assert_eq!(pr_urls(out, repo), ["https://github.com/a/vera/pull/1933"]);
+        assert!(pr_urls("nothing", repo).is_empty());
+    }
 
     #[test]
     fn pull_request_status_follows_github_state_and_review_decision() {

@@ -42,6 +42,9 @@ pub struct Workspace {
     /// Main only: the worktree whose state the checkout currently shows (see `trial`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trial: Option<Trial>,
+    /// A PR the agent opened from elsewhere (see `note_pr`); the branch's own PR wins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr: Option<String>,
 }
 
 /// A worktree tried on main: what to put back on undo.
@@ -110,6 +113,7 @@ impl Tree {
             path: repo.into(),
             parent_chat: None,
             trial: None,
+            pr: None,
         });
         project
     }
@@ -154,6 +158,7 @@ impl Tree {
             path: g.top,
             parent_chat: None,
             trial: None,
+            pr: None,
         });
         Some(id)
     }
