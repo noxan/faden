@@ -1,0 +1,29 @@
+[package]
+name = "faden-iroh-web"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+anyhow = "1"
+futures-util = { version = "=0.3.32", features = ["sink"] }
+futures-channel = "0.3"
+getrandom = { version = "0.3", features = ["wasm_js"] }
+iroh = { version = "=1.6.0", default-features = false, features = ["tls-ring"] }
+js-sys = "0.3"
+tokio = { version = "1", default-features = false, features = ["io-util"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "0.4"
+
+# Not part of the daemon's build.
+[workspace]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
