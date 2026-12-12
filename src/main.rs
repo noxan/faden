@@ -70,6 +70,8 @@ enum Cmd {
     Install,
     /// Stop the launchd agent and remove it.
     Uninstall,
+    /// Open the web UI (dev server on :3000) in the browser, signed in as you.
+    Open,
     /// List chats.
     Ls,
     /// Print the latest Claude and Codex rate-limit usage, one JSON line per harness.
@@ -205,6 +207,7 @@ async fn main() {
         }
         Cmd::Install => install::install(port),
         Cmd::Uninstall => install::uninstall(port),
+        Cmd::Open => client::open(port),
         Cmd::Ls => client::ls(port).await,
         Cmd::Usage => client::usage(port).await,
         Cmd::Repo {

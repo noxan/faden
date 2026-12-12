@@ -65,6 +65,17 @@ impl Conn {
 }
 
 /// `println!`, except a closed pipe (`faden watch … | head`) ends the process quietly.
+/// The token rides in the `#` fragment, which the browser never sends to the server.
+pub fn open(port: u16) -> anyhow::Result<()> {
+    let token = std::fs::read_to_string(token_path())
+        .context("no daemon token: start the daemon with `faden serve`")?;
+    let url = format!("http://localhost:3000/#port={port}&token={}", token.trim());
+    // ponytail: macOS `open` only, like the rest of the install path
+    let ok = std::process::Command::new("open").arg(url).status()?.success();
+    anyhow::ensure!(ok, "`open` failed");
+    Ok(())
+}
+
 fn out(line: impl Display) {
     if let Err(e) = writeln!(std::io::stdout(), "{line}") {
         if e.kind() == ErrorKind::BrokenPipe {
