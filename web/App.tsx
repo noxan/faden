@@ -66,7 +66,7 @@ function Nav() {
           </button>
         )}
         {machines.map((m) => {
-          const { projects, disabled, loose, kids } = sidebar(m.list, m.tree, archive, status);
+          const { projects, loose, kids } = sidebar(m.list, m.tree, archive, status);
           const row = (c: any, depth: number): React.ReactNode => {
             const pr = m.pullRequests[c.id];
             const currentStatus = effectiveStatus(c);
@@ -181,9 +181,9 @@ function Nav() {
               )}
             </div>
           );
-          const group = ({ p, workspaces }: (typeof projects)[number], off = false) => (
+          const group = ({ p, workspaces }: (typeof projects)[number]) => (
             <Fragment key={p.id}>
-              {head("project", p.name, p.id, `project:${m.name}:${p.id}`, off ? undefined : [`New chat in ${p.name}`, () => send(m, { type: "new_workspace", project: p.id, name: "", harness: harness() })], p)}
+              {head("project", p.name, p.id, `project:${m.name}:${p.id}`, [`New chat in ${p.name}`, () => send(m, { type: "new_workspace", project: p.id, name: "", harness: harness() })], p)}
               {!folded.includes(`project:${m.name}:${p.id}`) && workspaces.map(({ w, roots }) => (
                 <Fragment key={w.id}>
                   {roots.map((c) => row(c, 0))}
@@ -203,15 +203,6 @@ function Nav() {
               {projects.map((x) => group(x))}
               {loose.length > 0 && head("project", "Other folders", "Chats outside any added project", `loose:${m.name}`)}
               {!folded.includes(`loose:${m.name}`) && loose.map((c) => row(c, 0))}
-              {disabled.length > 0 && (
-                <div className="project">
-                  {/* ponytail: this group is open when its key is in `folded`, so it starts collapsed */}
-                  <button className="label" aria-expanded={folded.includes(`off:${m.name}`)} onClick={() => fold(`off:${m.name}`)}>
-                    <Chevron open={folded.includes(`off:${m.name}`)} />Disabled ({disabled.length})
-                  </button>
-                </div>
-              )}
-              {folded.includes(`off:${m.name}`) && disabled.map((x) => group(x, true))}
               </>}
             </Fragment>
           );
