@@ -180,7 +180,7 @@ pub fn invite(name: &str, id: &str, token: &str, relay: Option<&str>) -> String 
 
 /// Where the hosted web page lives.
 // ponytail: fixed to the project's GitHub Pages; make it a setting for a fork.
-const HOSTED_UI: &str = "https://noxan.github.io/faden/";
+const HOSTED_UI: &str = "https://www.noxan.net/faden/";
 
 /// Forward `127.0.0.1:<local>` to a remote daemon, so the web UI and CLI here use it as if it
 /// were local: `faden connect <id> --local 7791`, then `#d=box:7791:<its token>`.
@@ -223,7 +223,7 @@ mod tests {
     fn invite_link_format() {
         assert_eq!(
             invite("Bob Lee", "abc123", "tok", None),
-            "https://noxan.github.io/faden/#d=Bob-Lee:iroh:abc123:tok:https%3A%2F%2Feuc1-1.relay.n0.iroh.link"
+            "https://www.noxan.net/faden/#d=Bob-Lee:iroh:abc123:tok:https%3A%2F%2Feuc1-1.relay.n0.iroh.link"
         );
         assert!(
             invite("a", "i", "t", Some("https://r.example.com:8443/"))

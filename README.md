@@ -71,7 +71,7 @@ rejects); set your own with `{"relay": "https://relay.example.com"}` in `~/.fade
 Members (several people, one machine): `faden member add Bob --role drive --project <id>` (or
 `--workspace <id>`; `faden member ls` lists ids) prints Bob's link, `#d=Bob:<port>:<token>`; open it
 in another browser profile. With Iroh on it prints a link for the hosted page instead,
-`https://noxan.github.io/faden/#d=Bob:iroh:<endpoint id>:<token>:<relay, URI-encoded>`. Members see only the chats in that project or workspace. **watch**
+`https://www.noxan.net/faden/#d=Bob:iroh:<endpoint id>:<token>:<relay, URI-encoded>`. Members see only the chats in that project or workspace. **watch**
 reads; **drive** also sends, stops turns and answers cards. Members never create, archive or
 rename chats, edit settings or reach `/mcp`. `faden member role Bob watch` and
 `faden member kick Bob` act at once; a kick drops Bob's queued messages. Messages show their
@@ -80,6 +80,14 @@ included; the owner's name is `"name"` in settings.json, else `$USER`). Only the
 kept. Members may connect over Iroh. **A drive member can steer an unsandboxed agent
 into anything the agent can do, minting members or reading the owner's token included**: share
 drive only with people you'd hand your shell, until drive shares get a sandbox.
+
+Per-chat links: the owner's **Share** button on an open chat makes a watch or drive link for that chat
+and its sub-agents (this deviates from the spec's "no per-chat sharing"). A guest opens it, signs in
+with GitHub (device flow, run by the daemon; only their login is kept, as their member name), and
+gets a member token in their address bar. Links work until they expire (7 days) or the owner
+revokes them; a guest who already joined stays until `faden member kick <login>` or Settings →
+Members removes them (every chat share of that name at once). Invite state is `invites.json`
+beside `members.json`; the link's secret is only stored as a hash.
 
 Approvals: when a harness asks for permission, the web UI shows an Allow / Deny card (denied after 10
 minutes). Claude in `auto` mode rarely asks (its classifier decides itself); `manual` asks for
