@@ -160,7 +160,7 @@ export function editOutbox(id: string, change: { held: boolean; text?: string } 
   if (m && !o.held) flush(m); // released while online: send it now
 }
 
-// Start an archived chat again; its entry is new on the daemon, so subscribe afresh.
+// Start an archived or stopped chat again; its entry is new on the daemon, so subscribe afresh.
 export function restore(m: Machine, id: string) {
   send(m, { type: "unarchive", chat: id });
   delete m.chats[id];

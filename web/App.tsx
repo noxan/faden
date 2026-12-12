@@ -140,6 +140,9 @@ function Nav() {
                 )}
                 {!c.archived && m.tree.workspaces.some((x: any) => x.id === c.workspace && !x.branch) && <span className="tried" title="Runs in the main checkout, not its own worktree: edits land directly in your repo">no worktree</span>}
                 {c.workspace && onMain(m.tree, c.workspace) && <span className="tried" title="Tried on main: the main checkout shows this chat's worktree">on main</span>}
+                {!c.archived && !c.running && !c.watch && (
+                  <button className="rm" disabled={!m.up} title="Start" aria-label={`start ${c.name || c.id}`} onClick={(ev) => { ev.stopPropagation(); restore(m, c.id); }}>▶</button>
+                )}
                 <button
                   className="rm"
                   // Busy rows keep the (hidden) button so tags line up across rows.
@@ -1069,6 +1072,15 @@ function Compose() {
       <div className="banner">
         This chat is archived.
         <button disabled={!m.up} onClick={() => restore(m, id)}>Restore</button>
+      </div>
+    );
+  }
+  if (info && !info.running && !info.watch) {
+    const { m, id } = s.current!;
+    return (
+      <div className="banner">
+        This chat is stopped.
+        <button disabled={!m.up} onClick={() => restore(m, id)}>Start</button>
       </div>
     );
   }
