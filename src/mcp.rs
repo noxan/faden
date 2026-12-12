@@ -195,7 +195,12 @@ fn call(d: &Daemon, chat: &str, name: &Value, args: &Value) -> Value {
         "notify_parent" => {
             let text = args["text"].as_str().unwrap_or_default();
             let flag = |k: &str| args[k].as_bool().unwrap_or(false);
-            notify_parent(d, chat, text, flag("wake"), flag("attention"))
+            // An agent that misnames the argument would otherwise wake its parent with nothing.
+            if text.trim().is_empty() {
+                Err("text is empty: put your report in `text`".into())
+            } else {
+                notify_parent(d, chat, text, flag("wake"), flag("attention"))
+            }
         }
         "rename" => set_name(d, chat, args["name"].as_str().unwrap_or_default()),
         "set_status" => serde_json::from_value(args["status"].clone())
