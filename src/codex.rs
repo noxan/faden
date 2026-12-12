@@ -524,6 +524,7 @@ pub async fn run<F: Future<Output = bool>>(
     model: Option<String>,
     cwd: PathBuf,
     mcp_url: String,
+    instructions: Option<String>,
     mut inbox: Inbox,
     mut emit: impl FnMut(Event),
     ask: impl Fn(String, Value) -> F,
@@ -562,7 +563,7 @@ pub async fn run<F: Future<Output = bool>>(
         Some(id) if fork => {
             rpc.call(
                 "thread/fork",
-                json!({"threadId": id, "cwd": cwd, "model": model, "sandbox": SANDBOX, "approvalPolicy": APPROVAL, "config": config, "excludeTurns": true}),
+                json!({"threadId": id, "cwd": cwd, "model": model, "sandbox": SANDBOX, "approvalPolicy": APPROVAL, "config": config, "developerInstructions": instructions, "excludeTurns": true}),
                 emit,
                 ask,
             )
@@ -571,14 +572,14 @@ pub async fn run<F: Future<Output = bool>>(
         Some(id) => {
             rpc.call(
                 "thread/resume",
-                json!({"threadId": id, "model": model, "sandbox": SANDBOX, "approvalPolicy": APPROVAL, "config": config}),
+                json!({"threadId": id, "model": model, "sandbox": SANDBOX, "approvalPolicy": APPROVAL, "config": config, "developerInstructions": instructions}),
                 emit,
                 ask,
             )
             .await?
         }
         None => {
-            rpc.call("thread/start", json!({"cwd": cwd, "model": model, "sandbox": SANDBOX, "approvalPolicy": APPROVAL, "config": config}), emit, ask)
+            rpc.call("thread/start", json!({"cwd": cwd, "model": model, "sandbox": SANDBOX, "approvalPolicy": APPROVAL, "config": config, "developerInstructions": instructions}), emit, ask)
                 .await?
         }
     };

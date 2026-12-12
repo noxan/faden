@@ -436,6 +436,7 @@ pub async fn run(
     cwd: PathBuf,
     mcp_url: String,
     mcp_file: &Path,
+    instructions: Option<String>,
     mut inbox: Inbox,
     mut emit: impl FnMut(Event),
 ) -> anyhow::Result<()> {
@@ -491,6 +492,9 @@ pub async fn run(
     }
     if let Some(m) = &model {
         cmd.args(["--model", m]);
+    }
+    if let Some(i) = &instructions {
+        cmd.args(["--append-system-prompt", i]);
     }
     let mut child = cmd
         .current_dir(&cwd)

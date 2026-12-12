@@ -1393,8 +1393,12 @@ fn launch(d: &Daemon, chat: &Chat) {
         permission_mode,
         cwd,
         watch,
+        workspace,
         ..
     } = chat.info.clone();
+    let instructions = workspace
+        .and_then(|id| d.tree.lock().unwrap().workspace(&id).cloned())
+        .and_then(|w| workspace_prompt(&w));
     let history = (session.is_none() && switching == Some(harness))
         .then(|| crate::handoff::transcript(&chat.log));
     let inbox_rx = Inbox {
@@ -1453,6 +1457,7 @@ fn launch(d: &Daemon, chat: &Chat) {
                     cwd,
                     mcp,
                     &mcp_file,
+                    instructions,
                     inbox_rx,
                     emit,
                 )
@@ -1466,6 +1471,7 @@ fn launch(d: &Daemon, chat: &Chat) {
                     model,
                     cwd,
                     mcp,
+                    instructions,
                     inbox_rx,
                     emit,
                     ask,
@@ -1475,6 +1481,15 @@ fn launch(d: &Daemon, chat: &Chat) {
         };
         runner_stopped(&d, &id, &token, res.err().map(|e| format!("{e:#}")));
     });
+}
+
+/// What a worktree chat's agent is told about where it works; none for a main checkout.
+fn workspace_prompt(w: &Workspace) -> Option<String> {
+    Some(format!(
+        "You are in a Faden workspace: worktree {}, branch {}. Do all work and commits here on this branch; don't create other worktrees or branches. Faden shows this branch's PR and merge status.",
+        w.path.display(),
+        w.branch.as_ref()?
+    ))
 }
 
 fn apply_handoff(info: &mut ChatInfo, target: Harness) -> Event {
@@ -4237,6 +4252,26 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn workspace_prompt_names_path_and_branch() {
+        let mut w = Workspace {
+            id: "w".into(),
+            project: "p".into(),
+            name: "x".into(),
+            branch: None,
+            path: "/tmp/wt".into(),
+            parent_chat: None,
+            trial: None,
+            pr: None,
+        };
+        assert_eq!(workspace_prompt(&w), None); // a main checkout
+        w.branch = Some("feat".into());
+        let text = workspace_prompt(&w).unwrap();
+        assert!(text.starts_with(
+            "You are in a Faden workspace: worktree /tmp/wt, branch feat. Do all work"
+        ));
+    }
 
     #[test]
     fn name_context_keeps_recent_messages_in_order_and_caps_excerpts() {
