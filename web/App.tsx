@@ -5,9 +5,9 @@ import { chatMarkdown, fileContent } from "./file-preview";
 import { group } from "./group";
 import { harnessName, switchActions, switchTargets } from "./handoff";
 import { slash, suggest, type Suggestion } from "./slash";
-import { away, CHAT_STATUSES, type ChatStatus, effectiveStatus, nextSteps, onMain, sidebar, tryActions } from "./sidebar";
+import { away, CHAT_STATUSES, type ChatStatus, effectiveStatus, letter, nextSteps, onMain, sidebar, tryActions } from "./sidebar";
 import { lineClass, statText } from "./diff";
-import { type Ev, type Machine, type Usage, PAGE, closeDiff, closePreview, editOutbox, getVersion, isOpen, machines, open, outbox, post, previewFile, restore, s, send, showDiff, showSettings, subscribe, typing } from "./store";
+import { type Ev, type Machine, type Usage, PAGE, closeDiff, closePreview, editOutbox, getVersion, isOpen, machines, open, outbox, post, previewFile, projectIcon, restore, s, send, showDiff, showSettings, subscribe, typing } from "./store";
 import { mayTouch, presence, scopeLabel, shareScopes } from "./people";
 import { versionStatus } from "./version";
 
@@ -66,7 +66,7 @@ function Nav() {
           </button>
         )}
         {machines.map((m) => {
-          const { projects, loose, kids } = sidebar(m.list, m.tree, archive, status);
+          const { projects, disabled, loose, kids } = sidebar(m.list, m.tree, archive, status);
           const row = (c: any, depth: number): React.ReactNode => {
             const pr = m.pullRequests[c.id];
             const currentStatus = effectiveStatus(c);
@@ -169,10 +169,10 @@ function Nav() {
             </Fragment>;
           };
           // A group header with an optional ＋ (hidden in the archived view).
-          const head = (cls: string, label: string, title: string, key: string, add?: [string, () => void], github?: string) => (
+          const head = (cls: string, label: string, title: string, key: string, add?: [string, () => void], project?: any) => (
             <div className={cls} title={title}>
               <button className="label" aria-expanded={!folded.includes(key)} onClick={() => fold(key)}>
-                <Chevron open={!folded.includes(key)} />{github && <img className="org" src={`${github.split("/").slice(0, 4).join("/")}.png?size=32`} alt="" />}{label}
+                <Chevron open={!folded.includes(key)} />{project && <ProjectAvatar m={m} p={project} />}{label}
               </button>
               {add && !archive && (
                 <button className="rm" disabled={!m.up} title={add[0]} aria-label={add[0]} onClick={add[1]}>
@@ -180,6 +180,16 @@ function Nav() {
                 </button>
               )}
             </div>
+          );
+          const group = ({ p, workspaces }: (typeof projects)[number], off = false) => (
+            <Fragment key={p.id}>
+              {head("project", p.name, p.id, `project:${m.name}:${p.id}`, off ? undefined : [`New chat in ${p.name}`, () => send(m, { type: "new_workspace", project: p.id, name: "", harness: harness() })], p)}
+              {!folded.includes(`project:${m.name}:${p.id}`) && workspaces.map(({ w, roots }) => (
+                <Fragment key={w.id}>
+                  {roots.map((c) => row(c, 0))}
+                </Fragment>
+              ))}
+            </Fragment>
           );
           return (
             <Fragment key={m.name}>
@@ -190,18 +200,18 @@ function Nav() {
               </div>
               {!folded.includes(`machine:${m.name}`) && <>
               {m.up && status !== "all" && !projects.length && !loose.length && <div className="empty-status">No matching sessions</div>}
-              {projects.map(({ p, workspaces }) => (
-                <Fragment key={p.id}>
-                  {head("project", p.name, p.id, `project:${m.name}:${p.id}`, [`New chat in ${p.name}`, () => send(m, { type: "new_workspace", project: p.id, name: "", harness: harness() })], githubOf(m, p))}
-                  {!folded.includes(`project:${m.name}:${p.id}`) && workspaces.map(({ w, roots }) => (
-                    <Fragment key={w.id}>
-                      {roots.map((c) => row(c, 0))}
-                    </Fragment>
-                  ))}
-                </Fragment>
-              ))}
+              {projects.map((x) => group(x))}
               {loose.length > 0 && head("project", "Other folders", "Chats outside any added project", `loose:${m.name}`)}
               {!folded.includes(`loose:${m.name}`) && loose.map((c) => row(c, 0))}
+              {disabled.length > 0 && (
+                <div className="project">
+                  {/* ponytail: this group is open when its key is in `folded`, so it starts collapsed */}
+                  <button className="label" aria-expanded={folded.includes(`off:${m.name}`)} onClick={() => fold(`off:${m.name}`)}>
+                    <Chevron open={folded.includes(`off:${m.name}`)} />Disabled ({disabled.length})
+                  </button>
+                </div>
+              )}
+              {folded.includes(`off:${m.name}`) && disabled.map((x) => group(x, true))}
               </>}
             </Fragment>
           );
@@ -830,7 +840,7 @@ function NewChat() {
   const [harness, setHarness] = useState(localStorage.getItem("faden.harness") ?? "claude");
   const [more, setMore] = useState(false);
   const [noTree, setNoTree] = useState(false);
-  const projects = machines[machine].tree.projects;
+  const projects = machines[machine].tree.projects.filter((p) => !p.disabled);
   const project = projects.find((p) => p.id === picked)?.id ?? projects[0]?.id ?? "";
   const main = machines[machine].tree.workspaces.find((w) => w.project === project && !w.branch && w.name === "main");
   const submit = (ev: FormEvent) => {
@@ -871,6 +881,12 @@ const setPageFont = (name: string, n = name.trim()) => (document.body.style.font
 setPageFont(localStorage.getItem("faden.font") ?? "");
 const setEmojis = (on: boolean) => document.body.classList.toggle("no-emoji", !on);
 setEmojis(localStorage.getItem("faden.emoji") === "on");
+
+// A project's icon from its repo, else its first letter.
+function ProjectAvatar({ m, p }: { m: Machine; p: any }) {
+  const src = projectIcon(m, p.id);
+  return src ? <img className="org" src={src} alt="" /> : <span className="org letter" aria-hidden="true">{letter(p.name)}</span>;
+}
 
 // The project's GitHub page, from its repo's origin remote.
 const githubOf = (m: Machine, p: any): string | undefined => m.tree.repos?.find((r: any) => p.repos.includes(r.id))?.github;
@@ -941,7 +957,12 @@ function Settings() {
       {machines.map((m) =>
         m.tree.projects.map((p) => (
           <div className="usage" key={m.name + p.id}>
-            {machines.length > 1 && `${m.name}: `}{p.name}{" · "}{githubOf(m, p) ?? "no GitHub remote"}
+            <ProjectAvatar m={m} p={p} />{machines.length > 1 && `${m.name}: `}{p.name}{" · "}{githubOf(m, p) ?? "no GitHub remote"}
+            {!m.me && (
+              <label>
+                {" · "}<input type="checkbox" checked={!p.disabled} disabled={!m.up} onChange={(e) => send(m, { type: "set_project_disabled", project: p.id, disabled: !e.target.checked })} /> Enabled
+              </label>
+            )}
           </div>
         )),
       )}

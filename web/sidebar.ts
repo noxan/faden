@@ -18,6 +18,9 @@ export const effectiveStatus = (chat?: { status?: ChatStatus; status_override?: 
 // A mirror Conductor no longer lists (closed, archived or done there) leaves the sidebar too.
 export const away = (c: any) => c.archived || (c.conductor && !c.running && !c.handoff);
 
+// The neutral avatar of a project without an icon file.
+export const letter = (name: string) => ([...name.trim()][0] ?? "?").toUpperCase();
+
 // A workspace's "try on main" menu: a worktree tries; the tried one undoes, and so does main
 // while it shows one (the daemon refreshes a try by itself when a turn ends).
 // Each id is what `try` is sent with (main's id undoes).
@@ -50,7 +53,9 @@ export function sidebar(list: any[], tree: Tree, archive: boolean, status: ChatS
     // Keep empty projects in the unfiltered live view so chats can be started there.
     .filter((x) => x.workspaces.length || (!archive && status === "all"));
   const shown = new Set(projects.flatMap((x) => x.workspaces.flatMap((w) => w.roots)));
-  return { projects, loose: roots.filter((c) => !shown.has(c)), kids };
+  // Disabled projects leave the list for their own folded group; their chats stay.
+  const off = projects.filter((x) => x.p.disabled);
+  return { projects: projects.filter((x) => !x.p.disabled), disabled: off, loose: roots.filter((c) => !shown.has(c)), kids };
 }
 
 // Next steps for an idle worktree chat, each sent to its agent as a message: merge or open a PR,

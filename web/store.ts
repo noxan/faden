@@ -28,6 +28,7 @@ export type Machine = {
   harnessSwitches: HarnessSwitch[];
   pullRequests: Record<string, PullRequestLookup>;
   diffs: Record<string, DiffStat>; // chat id → lines changed
+  icons: Record<string, { mime: string; data: string } | null>; // project id → icon; asked once
   tree: Tree; // repos' projects and workspaces, to group `list` by
   me: Me; // who this connection is; null = the owner
   owner: string; // the owner's name
@@ -51,7 +52,7 @@ type DiffPanel = { machine: Machine; chat: string; id: string; file?: string; re
 const params = new URLSearchParams(location.hash.slice(1));
 const spec = params.get("d") ?? `local:${params.get("port") ?? 7777}:${params.get("token")}`;
 export const machines: Machine[] = parseSpecs(spec).map(({ name, port, token, iroh }) => {
-  return { name, port, token, iroh, refused: null, ws: null, up: false, list: [], usage: [], pullRequests: {}, diffs: {}, version: null, outdated: false, harnessSwitches: [], tree: { projects: [], workspaces: [] }, chats: {}, me: null, owner: "", members: [], online: [], typing: {} };
+  return { name, port, token, iroh, refused: null, ws: null, up: false, list: [], usage: [], pullRequests: {}, diffs: {}, icons: {}, version: null, outdated: false, harnessSwitches: [], tree: { projects: [], workspaces: [] }, chats: {}, me: null, owner: "", members: [], online: [], typing: {} };
 });
 export const PAGE = 100;
 
@@ -122,6 +123,16 @@ export function showDiff(m: Machine, chat: string, file?: string) {
   send(m, { type: "diff", chat, id: s.diff.id, file });
   bump();
 }
+// A project's icon as a data URL; null = none (or not answered yet). Asks the daemon once.
+export function projectIcon(m: Machine, project: string): string | null {
+  const icon = m.icons[project];
+  if (icon === undefined && m.up) {
+    m.icons[project] = null;
+    send(m, { type: "project_icon", project });
+  }
+  return icon ? `data:${icon.mime};base64,${icon.data}` : null;
+}
+
 export function closeDiff() {
   s.diff = null;
   bump();
@@ -226,6 +237,11 @@ function onMessage(m: Machine, msg: any) {
   }
   if (msg.type === "diff") {
     if (s.diff && s.diff.id === msg.id) s.diff.result = msg.result;
+    bump();
+    return;
+  }
+  if (msg.type === "project_icon") {
+    m.icons[msg.project] = msg.icon;
     bump();
     return;
   }

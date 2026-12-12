@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { nextSteps, onMain, sidebar, tryActions } from "./sidebar";
+import { letter, nextSteps, onMain, sidebar, tryActions } from "./sidebar";
 
 const tree = {
   projects: [{ id: "p", name: "faden" }, { id: "e", name: "empty" }],
@@ -80,4 +80,17 @@ test("next steps: merge or open a PR, merge an open PR, nothing once it's merged
   expect(nextSteps({ result: "missing" }).map((s) => s.label)).toEqual(["Merge", "Open PR"]);
   expect(nextSteps({ result: "found", number: 7, status: "approved" }).map((s) => s.label)).toEqual(["Merge PR #7"]);
   expect(nextSteps({ result: "found", number: 7, status: "merged" })).toEqual([]);
+});
+
+test("disabled projects leave the live list but keep their chats", () => {
+  const t = { ...tree, projects: [{ ...tree.projects[0], disabled: true }, tree.projects[1]] };
+  const s = sidebar(list, t, false);
+  expect(s.projects.map((x) => x.p.id)).toEqual(["e"]);
+  expect(s.disabled.map((x) => x.p.id)).toEqual(["p"]);
+  expect(s.disabled[0].workspaces.flatMap((w) => w.roots).map((c) => c.id)).toContain("top");
+});
+
+test("letter avatar", () => {
+  expect(letter(" faden")).toBe("F");
+  expect(letter("")).toBe("?");
 });
