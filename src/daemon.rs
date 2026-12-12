@@ -2825,24 +2825,29 @@ fn take_over(d: &Daemon, chat: &str, handoff: bool) -> Result<(), String> {
     Ok(())
 }
 
-fn unarchive(d: &Daemon, chat: &str) -> Result<(), String> {
-    let mut info = {
-        let chats = d.chats.lock().unwrap();
-        chats
-            .get(chat)
-            .ok_or(format!("no chat {chat}"))?
-            .info
-            .clone()
-    };
-    if !info.archived {
-        return Ok(());
-    }
-    // Archiving dropped a clean sub-agent worktree: bring it back, on its branch if that survived.
+/// Does a chat in this state take a start request? Archived or stopped; never a running chat
+/// or a read-only mirror (discovery follows those).
+fn wants_start(info: &ChatInfo) -> bool {
+    info.archived || (!info.running && !info.watch)
+}
+
+/// Bring back the folder of a sub-agent worktree that archiving or another session removed.
+fn revive_folder(d: &Daemon, info: &mut ChatInfo) -> Result<(), String> {
     if !info.cwd.is_dir() {
-        revive_worktree(d, &info)?;
+        revive_worktree(d, info)?;
         // Placed while the folder was gone, it sat in the repo's main workspace.
         info.workspace = place(d, &info.cwd, info.parent.as_deref());
     }
+    Ok(())
+}
+
+// ponytail: the wire message stays `unarchive` (no rename, no alias); it now means "start".
+fn unarchive(d: &Daemon, chat: &str) -> Result<(), String> {
+    let mut info = chat_info(d, chat)?;
+    if !wants_start(&info) {
+        return Ok(());
+    }
+    revive_folder(d, &mut info)?;
     info.archived = false;
     info.running = true;
     start(d, info, Start::Restore)?;
@@ -3018,8 +3023,16 @@ fn restore(d: &Daemon) -> anyhow::Result<()> {
     }
     // Every saved chat comes back, even one that never got a message: dropping it would lose
     // it from the sidebar. A harness that can't start leaves it listed as stopped.
-    for info in infos {
+    for mut info in infos {
         let id = info.id.clone();
+        // A sub-agent worktree deleted while the daemon was down: recreate it (revive_worktree
+        // refuses folders outside ~/.faden/workspaces, which stay stopped as before).
+        if !info.archived
+            && !info.watch
+            && let Err(e) = revive_folder(d, &mut info)
+        {
+            eprintln!("faden: chat {id} folder not revived: {e}");
+        }
         if let Err(e) = start(d, revive(info), Start::Restore) {
             eprintln!("faden: chat {id} not restored: {e}");
         }
@@ -3896,6 +3909,18 @@ mod tests {
                 "User: earlier request\n\nAssistant: earlier reply\n\nUser: latest request\n\nAssistant: {long}"
             )
         );
+    }
+
+    #[test]
+    fn start_only_archived_or_stopped() {
+        let mut i = info("a", None, true);
+        assert!(!wants_start(&i));
+        i.running = false;
+        assert!(wants_start(&i));
+        i.watch = true;
+        assert!(!wants_start(&i));
+        i.archived = true;
+        assert!(wants_start(&i));
     }
 
     fn info(id: &str, parent: Option<&str>, running: bool) -> ChatInfo {
