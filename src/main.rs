@@ -3,6 +3,7 @@ mod client;
 mod codex;
 mod conductor;
 mod daemon;
+mod diff;
 mod event;
 mod github;
 mod handoff;

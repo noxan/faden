@@ -239,6 +239,13 @@ pub enum ClientMsg {
         id: String,
         path: PathBuf,
     },
+    /// The chat's changed files, and `file`'s diff when named. Answered by `ServerMsg::Diff`.
+    Diff {
+        chat: String,
+        id: String,
+        #[serde(default)]
+        file: Option<String>,
+    },
     /// Answer an `ApprovalRequested` event.
     Approve {
         chat: String,
@@ -384,6 +391,27 @@ pub struct Present {
     pub role: Option<Role>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct DiffStat {
+    pub added: u64,
+    pub removed: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DiffFile {
+    pub path: String,
+    pub added: u64,
+    pub removed: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct DiffView {
+    pub files: Vec<DiffFile>,
+    /// The unified diff of the file asked for, cut at 2000 lines.
+    pub patch: Option<String>,
+    pub truncated: bool,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct DaemonVersion {
     pub version: String,
@@ -404,6 +432,9 @@ pub enum ServerMsg {
         /// GitHub lookups for sessions in review, by chat id.
         #[serde(default, skip_serializing_if = "HashMap::is_empty")]
         pull_requests: HashMap<String, PullRequestLookup>,
+        /// Lines changed per chat, where its folder is a git repo.
+        #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+        diffs: HashMap<String, DiffStat>,
         /// Repos, projects and workspaces, for grouping the chats.
         #[serde(flatten, default)]
         tree: Tree,
@@ -451,6 +482,10 @@ pub enum ServerMsg {
     FilePreview {
         id: String,
         result: Result<Upload, String>,
+    },
+    Diff {
+        id: String,
+        result: Result<DiffView, String>,
     },
     Error {
         message: String,

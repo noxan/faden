@@ -27,7 +27,7 @@ fn behind(source: &Path, build: &str) -> Option<u32> {
     }
     checkout(source)?;
     branches(source).into_iter().find_map(|branch| {
-            let range = format!("{commit}..refs/heads/{branch}");
+        let range = format!("{commit}..refs/heads/{branch}");
         git(source, &["rev-list", "--count", &range, "--"])
             .ok()?
             .parse()
@@ -42,7 +42,7 @@ fn checkout(source: &Path) -> Option<()> {
 }
 
 /// Default branch candidates: origin's HEAD first, then main and master.
-fn branches(source: &Path) -> Vec<String> {
+pub fn branches(source: &Path) -> Vec<String> {
     let origin = git(source, &["symbolic-ref", "-q", "refs/remotes/origin/HEAD"]);
     let head = origin
         .ok()

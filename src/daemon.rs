@@ -275,6 +275,14 @@ pub async fn serve(port: u16, replace: bool, detached: bool) -> anyhow::Result<(
         move || untry_merged(&d)
     });
     tokio::spawn(refresh_pull_requests(daemon.clone()));
+    // Counts aren't stored: fill them once now, then after each turn.
+    let ids: Vec<String> = (daemon.chats.lock().unwrap().values())
+        .filter(|c| !c.info.archived)
+        .map(|c| c.info.id.clone())
+        .collect();
+    for id in ids {
+        refresh_diff(&daemon, &id);
+    }
     std::thread::spawn({
         let d = daemon.clone();
         move || auto_update(&d)
@@ -793,6 +801,22 @@ fn handle(
             tokio::task::spawn_blocking(move || {
                 let result = preview_file(&cwd.join(expand(&path)), roots);
                 let _ = out.send(ServerMsg::FilePreview { id, result });
+            });
+            None
+        }
+        ClientMsg::Diff { chat, id, file } => {
+            let Some((dir, branched)) = diff_target(d, &chat) else {
+                let result = Err(format!("no chat {chat}"));
+                return Some(ServerMsg::Diff { id, result });
+            };
+            let (d, out) = (d.clone(), out.clone());
+            tokio::task::spawn_blocking(move || {
+                let result = crate::diff::view(&dir, branched, file.as_deref());
+                // The panel opened: bring the sidebar's numbers up to date too.
+                if crate::diff::refresh(&chat, &dir, branched) {
+                    let _ = d.changed.send(());
+                }
+                let _ = out.send(ServerMsg::Diff { id, result });
             });
             None
         }
@@ -2407,6 +2431,9 @@ fn record(d: &Daemon, chat: &str, event: Event) {
                 c.queue.turns.remove(i);
                 save_queue(&queue_path(d.port, chat), &c.queue);
             }
+            if matches!(event, Event::TurnCompleted { .. }) {
+                refresh_diff(d, chat);
+            }
             // A turn ended: pick up a renamed branch; main shows the tried worktree's new state.
             if let (Event::TurnCompleted { .. }, Some(ws)) = (&event, c.info.workspace.clone()) {
                 let d = d.clone();
@@ -3236,6 +3263,10 @@ fn list(d: &Daemon, who: &Who) -> ServerMsg {
     for r in &mut tree.repos {
         r.github = github_of(&r.path);
     }
+    let diffs = chats
+        .iter()
+        .filter_map(|c| Some((c.id.clone(), crate::diff::stat_of(&c.id)?)))
+        .collect();
     let cache = d.pull_requests.lock().unwrap();
     let pull_requests = chats
         .iter()
@@ -3251,11 +3282,41 @@ fn list(d: &Daemon, who: &Who) -> ServerMsg {
         harness_switches: HARNESS_SWITCHES.to_vec(),
         version: Some(crate::version::current()),
         pull_requests,
+        diffs,
         me: who.share.clone(),
         owner: d.owner.to_string(),
         members,
         online,
     }
+}
+
+/// Where to diff `chat`, and whether to count its whole branch: its folder if that is a git
+/// repo (a mirror's too), and a worktree workspace's branch. `None` = no chat or not git.
+fn diff_target(d: &Daemon, chat: &str) -> Option<(PathBuf, bool)> {
+    let (cwd, ws) = {
+        let chats = d.chats.lock().unwrap();
+        let info = &chats.get(chat)?.info;
+        (info.cwd.clone(), info.workspace.clone())
+    };
+    let branched = ws.is_some_and(|ws| {
+        let tree = d.tree.lock().unwrap();
+        tree.workspace(&ws).is_some_and(|w| w.branch.is_some())
+    });
+    git_of(&cwd).map(|_| (cwd, branched))
+}
+
+/// Recompute `chat`'s line counts off-thread and tell the sidebars if they moved.
+fn refresh_diff(d: &Daemon, chat: &str) {
+    let d = d.clone();
+    let chat = chat.to_string();
+    tokio::task::spawn_blocking(move || {
+        let Some((dir, branched)) = diff_target(&d, &chat) else {
+            return;
+        };
+        if crate::diff::refresh(&chat, &dir, branched) {
+            let _ = d.changed.send(());
+        }
+    });
 }
 
 /// The members who can see `chat`, with their roles, for the agent's intro.
