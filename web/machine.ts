@@ -25,9 +25,10 @@ function decode(s: string) {
 
 export const parseSpecs = (spec: string) => spec.split(",").map(parseSpec);
 
-// Why this page must not talk to a daemon, or null if it may.
-export function protocolProblem(name: string, protocol: unknown): string | null {
-  if (typeof protocol !== "number") return `${name}: daemon predates protocol versions: update it`;
+// Why this page must not talk to a daemon, or null if it may. A local daemon without a version
+// is fine: this page is served next to it (`bun dev`). A remote one is reached from the hosted page.
+export function protocolProblem(name: string, protocol: unknown, remote = true): string | null {
+  if (typeof protocol !== "number") return remote ? `${name}: daemon predates protocol versions: update it` : null;
   if (protocol > PROTOCOL) return `${name}: daemon speaks protocol ${protocol}, this page ${PROTOCOL}: reload for a newer page`;
   return null;
 }

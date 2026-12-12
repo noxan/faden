@@ -230,7 +230,7 @@ function onMessage(m: Machine, msg: any) {
     return;
   }
   if (msg.type === "chats") {
-    const problem = protocolProblem(m.name, msg.protocol);
+    const problem = protocolProblem(m.name, msg.protocol, !!m.iroh);
     if (problem) {
       m.refused = problem;
       line("error", problem);
@@ -253,7 +253,7 @@ function onMessage(m: Machine, msg: any) {
     (m.typing[msg.chat] ??= {})[msg.name] = Date.now();
     setTimeout(bump, TYPING_MS + 100); // let the line expire
   }
-  if (msg.type === "member_added") prompt(`Link for ${msg.name} (shown once):`, `${location.origin}/#d=${msg.name.replace(/ /g, "-")}:${m.port}:${msg.token}`);
+  if (msg.type === "member_added") prompt(`Link for ${msg.name} (shown once):`, msg.link ?? `${location.origin}/#d=${msg.name.replace(/ /g, "-")}:${m.port}:${msg.token}`);
   if (msg.type === "created") {
     send(m, { type: "list" });
     open(m, msg.chat.id);

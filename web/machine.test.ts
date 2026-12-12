@@ -27,5 +27,6 @@ test("protocol gate", () => {
   expect(protocolProblem("m", PROTOCOL)).toBeNull();
   expect(protocolProblem("m", 0)).toBeNull();
   expect(protocolProblem("m", undefined)).toContain("predates");
+  expect(protocolProblem("m", undefined, false)).toBeNull(); // a local daemon from before versions
   expect(protocolProblem("m", PROTOCOL + 1)).toContain("protocol");
 });
