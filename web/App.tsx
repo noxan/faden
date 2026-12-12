@@ -5,7 +5,7 @@ import { chatMarkdown, fileContent } from "./file-preview";
 import { group } from "./group";
 import { harnessName, switchActions, switchTargets } from "./handoff";
 import { slash, suggest, type Suggestion } from "./slash";
-import { away, CHAT_STATUSES, type ChatStatus, effectiveStatus, letter, nextSteps, onMain, sidebar, tryActions } from "./sidebar";
+import { away, CHAT_STATUSES, type ChatStatus, avatar, effectiveStatus, nextSteps, onMain, sidebar, tryActions } from "./sidebar";
 import { lineClass, statText } from "./diff";
 import { type Ev, type Machine, type Usage, PAGE, closeDiff, closePreview, editOutbox, getVersion, isOpen, machines, open, outbox, post, previewFile, projectIcon, restore, s, send, showDiff, showSettings, subscribe, typing } from "./store";
 import { mayTouch, presence, scopeLabel, shareScopes } from "./people";
@@ -882,10 +882,10 @@ setPageFont(localStorage.getItem("faden.font") ?? "");
 const setEmojis = (on: boolean) => document.body.classList.toggle("no-emoji", !on);
 setEmojis(localStorage.getItem("faden.emoji") === "on");
 
-// A project's icon from its repo, else its first letter.
+// A project's icon: own, else its GitHub org's, else its first letter. One box either way, so nothing shifts.
 function ProjectAvatar({ m, p }: { m: Machine; p: any }) {
-  const src = projectIcon(m, p.id);
-  return src ? <img className="org" src={src} alt="" /> : <span className="org letter" aria-hidden="true">{letter(p.name)}</span>;
+  const a = avatar(projectIcon(m, p.id), githubOf(m, p), p.name);
+  return "src" in a ? <img className="org" src={a.src} alt="" /> : <span className="org letter" aria-hidden="true">{a.letter}</span>;
 }
 
 // The project's GitHub page, from its repo's origin remote.

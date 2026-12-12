@@ -21,6 +21,13 @@ export const away = (c: any) => c.archived || (c.conductor && !c.running && !c.h
 // The neutral avatar of a project without an icon file.
 export const letter = (name: string) => ([...name.trim()][0] ?? "?").toUpperCase();
 
+// A project's avatar: its own icon, else its GitHub org's avatar, else its first letter.
+export function avatar(own: string | null, github: string | undefined, name: string): { src: string } | { letter: string } {
+  if (own) return { src: own };
+  if (github) return { src: `${github.split("/").slice(0, 4).join("/")}.png?size=32` };
+  return { letter: letter(name) };
+}
+
 // A workspace's "try on main" menu: a worktree tries; the tried one undoes, and so does main
 // while it shows one (the daemon refreshes a try by itself when a turn ends).
 // Each id is what `try` is sent with (main's id undoes).

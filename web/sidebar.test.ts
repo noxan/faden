@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { letter, nextSteps, onMain, sidebar, tryActions } from "./sidebar";
+import { avatar, letter, nextSteps, onMain, sidebar, tryActions } from "./sidebar";
 
 const tree = {
   projects: [{ id: "p", name: "faden" }, { id: "e", name: "empty" }],
@@ -93,4 +93,10 @@ test("disabled projects leave the live list but keep their chats", () => {
 test("letter avatar", () => {
   expect(letter(" faden")).toBe("F");
   expect(letter("")).toBe("?");
+});
+
+test("avatar: own icon, then org avatar, then letter", () => {
+  expect(avatar("data:x", "https://github.com/o/r", "app")).toEqual({ src: "data:x" });
+  expect(avatar(null, "https://github.com/o/r", "app")).toEqual({ src: "https://github.com/o.png?size=32" });
+  expect(avatar(null, undefined, "app")).toEqual({ letter: "A" });
 });
