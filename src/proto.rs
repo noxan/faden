@@ -216,6 +216,15 @@ pub enum ClientMsg {
     AddRepo {
         path: PathBuf,
     },
+    /// Hide (or bring back) a project in the sidebar and stop auto-mirroring into its repos.
+    SetProjectDisabled {
+        project: String,
+        disabled: bool,
+    },
+    /// The project's icon, answered by `ServerMsg::ProjectIcon`.
+    ProjectIcon {
+        project: String,
+    },
     /// A new branch `name` in a fresh worktree of `project`, with a chat started in it.
     NewWorkspace {
         project: String,
@@ -394,6 +403,12 @@ pub struct Present {
     pub role: Option<Role>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectIcon {
+    pub mime: String,
+    pub data: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct DiffStat {
     pub added: u64,
@@ -487,6 +502,11 @@ pub enum ServerMsg {
         chat: String,
         first_seq: u64,
         events: Vec<Event>,
+    },
+    /// Reply to `ProjectIcon`: `data` is base64; `None` when the project has no icon file.
+    ProjectIcon {
+        project: String,
+        icon: Option<ProjectIcon>,
     },
     FilePreview {
         id: String,

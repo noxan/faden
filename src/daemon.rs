@@ -714,6 +714,49 @@ fn handle(
         ClientMsg::AddRepo { path } => {
             Some(add_repo(d, &path).map_or_else(error, |_| list(d, who)))
         }
+        ClientMsg::SetProjectDisabled { project, disabled } => {
+            let mut tree = d.tree.lock().unwrap();
+            let Some(p) = tree.projects.iter_mut().find(|p| p.id == project) else {
+                return Some(error(format!("no project {project}")));
+            };
+            p.disabled = disabled;
+            save_tree(d.port, &tree);
+            drop(tree);
+            let _ = d.changed.send(());
+            Some(list(d, who))
+        }
+        ClientMsg::ProjectIcon { project } => {
+            // A member sees the icons of the projects in their cut of the tree.
+            let tree = d.tree.lock().unwrap().clone();
+            let visible = match &who.share {
+                None => &tree,
+                Some(share) => {
+                    let chats: Vec<_> = (d.chats.lock().unwrap().values())
+                        .map(|c| c.info.clone())
+                        .collect();
+                    let placed = members::placement(&chats);
+                    let seen: Vec<_> = (chats.iter())
+                        .filter(|c| members::can_see(&share.scope, &tree, &placed, &c.id))
+                        .cloned()
+                        .collect();
+                    &members::cut_tree(&tree, &share.scope, &seen)
+                }
+            };
+            let paths = visible
+                .projects
+                .iter()
+                .any(|p| p.id == project)
+                .then(|| visible.repo_paths(&project));
+            let Some(paths) = paths else {
+                return Some(error(format!("no project {project}")));
+            };
+            let out = out.clone();
+            tokio::task::spawn_blocking(move || {
+                let icon = project_icon(&project, &paths);
+                let _ = out.send(ServerMsg::ProjectIcon { project, icon });
+            });
+            None
+        }
         ClientMsg::NewWorkspace {
             project,
             name,
@@ -1877,6 +1920,27 @@ fn add_repo(d: &Daemon, path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The icon of a project's first repo, read once per daemon run (`None` is cached too).
+// ponytail: cached until restart, so an icon added meanwhile shows after the next start.
+fn project_icon(project: &str, repos: &[PathBuf]) -> Option<crate::proto::ProjectIcon> {
+    static CACHE: Mutex<Option<HashMap<String, Option<crate::proto::ProjectIcon>>>> =
+        Mutex::new(None);
+    if let Some(hit) = CACHE.lock().unwrap().get_or_insert_default().get(project) {
+        return hit.clone();
+    }
+    let icon = repos
+        .first()
+        .and_then(|r| crate::tree::find_icon(r))
+        .and_then(|(path, mime)| {
+            Some(crate::proto::ProjectIcon {
+                mime: mime.into(),
+                data: base64::engine::general_purpose::STANDARD.encode(std::fs::read(path).ok()?),
+            })
+        });
+    (CACHE.lock().unwrap().get_or_insert_default()).insert(project.into(), icon.clone());
+    icon
+}
+
 /// A new branch `name` in a fresh worktree of `project`'s repo, then a chat in it.
 fn new_workspace(
     d: &Daemon,
@@ -1893,8 +1957,10 @@ fn new_workspace(
     check_name(&name)?;
     let repo = {
         let tree = d.tree.lock().unwrap();
-        if !tree.projects.iter().any(|p| p.id == project) {
-            return Err(format!("no project {project}"));
+        match tree.projects.iter().find(|p| p.id == project) {
+            None => return Err(format!("no project {project}")),
+            Some(p) if p.disabled => return Err(format!("project {} is disabled", p.name)),
+            _ => {}
         }
         // ponytail: one repo per workspace; multi-repo needs a folder of worktrees.
         match tree.repo_paths(project).as_slice() {
@@ -3094,6 +3160,12 @@ async fn discover(d: Daemon) {
                     },
                 )
                 .map(|_| ()),
+                // A disabled project's sessions are not mirrored (existing chats carry on).
+                None if git_of(&t.cwd)
+                    .is_some_and(|g| d.tree.lock().unwrap().is_disabled(&g.repo)) =>
+                {
+                    Ok(())
+                }
                 None => create(
                     &d,
                     t.harness,

@@ -23,6 +23,9 @@ pub struct Project {
     pub id: String,
     pub name: String,
     pub repos: Vec<String>,
+    /// Hidden from the sidebar's live list and left out of auto-mirroring; its chats carry on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disabled: bool,
 }
 
 /// One folder on one branch; `main` is the repo's own checkout (branch `None`).
@@ -97,6 +100,7 @@ impl Tree {
             id: project.clone(),
             name: folder_name(repo),
             repos: vec![repo_id],
+            disabled: false,
         });
         self.workspaces.push(Workspace {
             id: new_id(),
@@ -248,6 +252,14 @@ impl Tree {
         self.workspaces.iter().find(|w| w.id == id)
     }
 
+    /// Is `repo` (a main checkout) in a disabled project?
+    pub fn is_disabled(&self, repo: &Path) -> bool {
+        self.repos
+            .iter()
+            .filter(|r| r.path == repo)
+            .any(|r| (self.projects.iter()).any(|p| p.disabled && p.repos.contains(&r.id)))
+    }
+
     pub fn repo_paths(&self, project: &str) -> Vec<PathBuf> {
         let Some(p) = self.projects.iter().find(|p| p.id == project) else {
             return vec![];
@@ -258,6 +270,40 @@ impl Tree {
             .map(|r| r.path.clone())
             .collect()
     }
+}
+
+/// Biggest icon file sent to clients.
+const MAX_ICON: u64 = 256 * 1024;
+
+/// A project's icon in `repo`: the first favicon or app icon in the usual places, with its
+/// mime type. Files over 256 KB are skipped.
+// ponytail: file names and folders only; web manifests and <link rel=icon> are not read.
+pub fn find_icon(repo: &Path) -> Option<(PathBuf, &'static str)> {
+    const NAMES: [&str; 8] = [
+        "favicon.ico",
+        "favicon.png",
+        "favicon.svg",
+        "apple-touch-icon.png",
+        "icon.png",
+        "icon.svg",
+        "logo.png",
+        "logo.svg",
+    ];
+    const DIRS: [&str; 7] = ["", "public", "static", "web", "app", "assets", ".github"];
+    NAMES.iter().find_map(|n| {
+        DIRS.iter().find_map(|d| {
+            let p = repo.join(d).join(n);
+            let ok = p
+                .metadata()
+                .is_ok_and(|m| m.is_file() && m.len() <= MAX_ICON);
+            let mime = match p.extension()?.to_str()? {
+                "ico" => "image/x-icon",
+                "png" => "image/png",
+                _ => "image/svg+xml",
+            };
+            ok.then_some((p, mime))
+        })
+    })
 }
 
 fn folder_name(p: &Path) -> String {
@@ -335,6 +381,39 @@ pub fn git_of(dir: &Path) -> Option<Git> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn icon_discovery_order() {
+        let dir = std::env::temp_dir().join(format!("faden-icon-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("public")).unwrap();
+        std::fs::create_dir_all(dir.join(".github")).unwrap();
+        assert_eq!(find_icon(&dir), None);
+        std::fs::write(dir.join(".github/logo.png"), "x").unwrap();
+        assert_eq!(find_icon(&dir).unwrap().1, "image/png");
+        std::fs::write(dir.join("icon.svg"), "x").unwrap();
+        assert_eq!(find_icon(&dir).unwrap().0, dir.join("icon.svg")); // icon before logo
+        std::fs::write(dir.join("public/favicon.ico"), "x").unwrap();
+        assert_eq!(find_icon(&dir).unwrap().0, dir.join("public/favicon.ico")); // favicon first
+        std::fs::write(dir.join("favicon.ico"), vec![0; 300_000]).unwrap();
+        assert_eq!(find_icon(&dir).unwrap().0, dir.join("public/favicon.ico")); // too big: skipped
+        std::fs::write(dir.join("favicon.png"), "x").unwrap();
+        assert_eq!(find_icon(&dir).unwrap().1, "image/x-icon"); // .ico before .png
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn disabled_defaults_to_false_and_is_not_stored_then() {
+        let p: Project = serde_json::from_str(r#"{"id":"p","name":"n","repos":["r"]}"#).unwrap();
+        assert!(!p.disabled);
+        assert!(!serde_json::to_string(&p).unwrap().contains("disabled"));
+        let p = Project {
+            disabled: true,
+            ..p
+        };
+        let back: Project = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert!(back.disabled);
+    }
 
     #[test]
     fn github_url_from_remotes() {

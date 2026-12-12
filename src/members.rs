@@ -73,7 +73,7 @@ pub enum Need<'a> {
 pub fn need(msg: &ClientMsg) -> Need<'_> {
     use ClientMsg::*;
     match msg {
-        List => Need::Any,
+        List | ProjectIcon { .. } => Need::Any,
         Subscribe { chat, .. }
         | History { chat, .. }
         | ReadFile { chat, .. }
@@ -90,6 +90,7 @@ pub fn need(msg: &ClientMsg) -> Need<'_> {
         Create { .. }
         | AddRepo { .. }
         | NewWorkspace { .. }
+        | SetProjectDisabled { .. }
         | Shutdown
         | Archive { .. }
         | Detach { .. }
@@ -292,6 +293,12 @@ mod tests {
                 true,
             ),
             (r#"{"type":"diff","chat":"c","id":"i"}"#, true, true),
+            (r#"{"type":"project_icon","project":"p"}"#, true, true),
+            (
+                r#"{"type":"set_project_disabled","project":"p","disabled":true}"#,
+                false,
+                false,
+            ),
             (
                 r#"{"type":"send","chat":"c","id":"i","text":"t"}"#,
                 false,
@@ -378,7 +385,7 @@ mod tests {
             // A chat not shared with them: nothing but the (filtered) list.
             assert_eq!(permit(&n, Access::None), n == Need::Any, "none {json}");
         }
-        assert_eq!(kinds.len(), 32, "one row per ClientMsg variant");
+        assert_eq!(kinds.len(), 34, "one row per ClientMsg variant");
     }
 
     #[test]
