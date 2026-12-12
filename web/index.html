@@ -77,7 +77,7 @@
   #log { flex: 1; overflow: auto; display: flex; flex-direction: column-reverse; padding: 12px 20px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
   /* Your own messages: a full-width tinted bar. The chevron is drawn, as ❯ is missing from most monospace fonts and sits off-centre. */
   .user .by { margin-right: 1ch; font-weight: 600; opacity: 0.6; }
-  #share { display: flex; gap: 4px; padding: 2px 20px; } #share input { flex: 1; min-width: 0; }
+  #share { width: min(560px, 90vw); } #share div { display: flex; gap: 4px; margin: 8px 0; } #share input { flex: 1; min-width: 0; } #share p { opacity: 0.7; }
   #join { max-width: 480px; margin: 10vh auto; padding: 0 16px; } #join .code { font: 700 2.5em monospace; letter-spacing: 0.1em; margin: 12px 0; }
   #people { padding: 2px 20px; font-size: 0.8em; opacity: 0.7; }
   .user { margin: 14px -20px 6px; padding: 1px 20px; background: light-dark(#f6f6f6, #222); }

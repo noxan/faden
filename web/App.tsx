@@ -36,6 +36,7 @@ function Nav() {
     m: Machine; id: string;
   } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const [sharing, setSharing] = useState<{ m: Machine; id: string } | null>(null);
   const menuChat = menu?.m.list.find((c) => c.id === menu.id);
   const canSetStatus = !!menuChat?.status && !menuChat.archived && !menuChat.watch;
   useLayoutEffect(() => {
@@ -96,6 +97,7 @@ function Nav() {
                   if (t && p?.running && !p.archived && !p.watch) {
                     for (const to of ORDER) if (to !== t.status) items.push([`Mark ${to}`, () => send(m, { type: "edit_todo", chat: p.id, op: { kind: "status", title: t.title, to } })]);
                   }
+                  if (!m.me && !c.watch && !c.archived) items.push(["Share…", () => setSharing({ m, id: c.id })]);
                   if (c.parent && !c.watch) items.push(["Make top-level", () => send(m, { type: "detach", chat: c.id })]);
                   if (w?.branch) items.push(["Delete worktree", () => {
                     const q = `Delete ${w.name}'s worktree and branch? Its chats are archived; unmerged commits are lost. Uncommitted changes block this.`;
@@ -209,6 +211,7 @@ function Nav() {
           );
         })}
       </div>
+      {sharing && <Share {...sharing} close={() => setSharing(null)} />}
       {menu && (
         <div className="menu" role="menu" ref={menuRef}>
           {menu.title && <div className="title">{menu.title}</div>}
@@ -510,35 +513,34 @@ function People() {
   return line ? <div id="people">{line}</div> : null;
 }
 
-// Owner: a share link for the open chat, for a watcher or a driver; guests sign in with GitHub.
-function Share() {
-  const c = s.current;
-  const [shown, setShown] = useState(false);
+// Owner: a share link for a chat, for a watcher or a driver; guests sign in with GitHub.
+function Share({ m, id, close }: { m: Machine; id: string; close: () => void }) {
   const [role, setRole] = useState("watch");
   const [copied, setCopied] = useState(false);
-  if (!c || c.m.me) return null;
-  const { m, id } = c;
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => ref.current!.showModal(), []);
   const link = m.links[id];
+  const name = m.list.find((c) => c.id === id)?.name ?? id;
   return (
-    <div id="share">
-      <button onClick={() => setShown(!shown)}>Share</button>
-      {shown && (
-        <>
-          <select value={role} onChange={(e) => setRole(e.target.value)} title="watch reads; drive also sends and answers cards">
-            <option value="watch">watch</option>
-            <option value="drive">drive</option>
-          </select>
-          <button disabled={!m.up} onClick={() => (setCopied(false), send(m, { type: "create_invite", chat: id, role }))}>New link</button>
-          {link && (
-            <>
-              <input readOnly value={link} onFocus={(e) => e.target.select()} />
-              <button onClick={() => navigator.clipboard.writeText(link).then(() => setCopied(true))}>{copied ? "Copied" : "Copy"}</button>
-              <button disabled={!m.up} onClick={() => (delete m.links[id], send(m, { type: "revoke_invite", chat: id }))}>Revoke</button>
-            </>
-          )}
-        </>
+    <dialog id="share" ref={ref} onClose={close} onClick={(e) => e.target === ref.current && ref.current.close()}>
+      <h3>{`Share ${name}`}</h3>
+      <p>Anyone with the link signs in with GitHub and joins this chat. Links expire after 7 days.</p>
+      <div>
+        <select value={role} onChange={(e) => setRole(e.target.value)} title="watch reads; drive also sends and answers cards">
+          <option value="watch">watch</option>
+          <option value="drive">drive</option>
+        </select>
+        <button disabled={!m.up} onClick={() => (setCopied(false), send(m, { type: "create_invite", chat: id, role }))}>New link</button>
+      </div>
+      {link && (
+        <div>
+          <input readOnly value={link} onFocus={(e) => e.target.select()} />
+          <button onClick={() => navigator.clipboard.writeText(link).then(() => setCopied(true))}>{copied ? "Copied" : "Copy"}</button>
+          <button disabled={!m.up} onClick={() => (delete m.links[id], send(m, { type: "revoke_invite", chat: id }))}>Revoke</button>
+        </div>
       )}
-    </div>
+      <form method="dialog"><button>Close</button></form>
+    </dialog>
   );
 }
 
@@ -1379,7 +1381,6 @@ export function App() {
             <Board />
             <Log />
             <People />
-            <Share key={s.current?.id} />
             <Compose />
           </>
         )}
