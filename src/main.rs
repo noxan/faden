@@ -8,6 +8,7 @@ mod event;
 mod github;
 mod handoff;
 mod install;
+mod invite;
 mod mcp;
 mod members;
 mod proto;
