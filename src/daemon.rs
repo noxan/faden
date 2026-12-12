@@ -3,6 +3,7 @@
 
 use crate::event::{Event, Todo, TodoOp, Usage};
 use crate::github::{self, PullRequestLookup};
+use crate::invite::{self, Invite};
 use crate::members::{self, Access, Member, Need, Principal, Role, Scope, Stored};
 use crate::proto::{
     ChatInfo, ChatStatus, ClientMsg, HARNESS_SWITCHES, Harness, Present, ServerMsg, Turn, Upload,
@@ -155,6 +156,8 @@ pub struct Daemon {
     pull_requests: Arc<Mutex<HashMap<PathBuf, (Instant, PullRequestLookup)>>>,
     /// Shares, as in `members.json`. Locked after `chats` and `tree`, never before them.
     members: Arc<Mutex<Vec<Stored>>>,
+    /// Chat share links, as in `invites.json`. Locked after `members`, never before.
+    invites: Arc<Mutex<Vec<Invite>>>,
     /// The owner's display name.
     owner: Arc<String>,
     /// Open connections by id: who is online.
@@ -169,6 +172,8 @@ struct Who {
     name: String,
     /// `None` = the owner.
     share: Option<Member>,
+    /// An invite link's holder (the invite's id): not the owner, though `share` is `None`.
+    invite: Option<String>,
 }
 
 /// `~/.faden/settings.json`; every field optional.
@@ -235,6 +240,7 @@ pub async fn serve(port: u16, replace: bool, detached: bool) -> anyhow::Result<(
         token: Arc::new(load_or_create_token()?),
         settings: Arc::new(settings),
         members: Arc::new(Mutex::new(load_members(port)?)),
+        invites: Arc::new(Mutex::new(load_invites(port)?)),
         owner: Arc::new(owner),
         present: Default::default(),
         typing: broadcast::channel(64).0,
@@ -432,9 +438,15 @@ fn upgrade_as(
     hashes: Vec<(String, String)>,
 ) -> Result<Response, StatusCode> {
     let header = |name| headers.get(name).and_then(|v| v.to_str().ok());
+    let now = invite::now();
+    let invites: Vec<(String, String)> = (d.invites.lock().unwrap().iter())
+        .filter(|i| i.live(now))
+        .map(|i| (i.id.clone(), i.secret_sha256.clone()))
+        .collect();
     let principal = gate(
         &d.token,
         &hashes,
+        &invites,
         auth.token.as_deref(),
         header("sec-websocket-protocol"),
         header("origin"),
@@ -449,10 +461,12 @@ fn upgrade_as(
 /// localhost) unless its origin is in `allowed_origins`.
 // ponytail: `?token=` still accepted so a new `serve --replace` can stop an old daemon; drop it
 // once no daemon predates the subprotocol.
-/// A member's token works the same way; `members` holds `(id, sha256 of token)`.
+/// A member's token works the same way; `members` holds `(id, sha256 of token)`. An `inv_`
+/// secret matches only `invites` (the unexpired ones, same shape): it is no member's token.
 fn gate(
     token: &str,
     members: &[(String, String)],
+    invites: &[(String, String)],
     query: Option<&str>,
     protocols: Option<&str>,
     origin: Option<&str>,
@@ -469,8 +483,13 @@ fn gate(
             .filter(|t| **t != PROTOCOL)
             .find_map(|t| {
                 let hash = members::sha256_hex(t);
-                let found = members.iter().find(|(_, h)| same(h, &hash));
-                found.map(|(id, _)| Principal::Member(id.clone()))
+                let find = |all: &[(String, String)]| {
+                    (all.iter().find(|(_, h)| same(h, &hash))).map(|(id, _)| id.clone())
+                };
+                match t.starts_with(invite::PREFIX) {
+                    true => find(invites).map(Principal::Invite),
+                    false => find(members).map(Principal::Member),
+                }
             })
             .ok_or(StatusCode::UNAUTHORIZED)?,
     };
@@ -506,8 +525,15 @@ async fn connection(mut socket: WebSocket, d: Daemon, principal: Principal) {
     let Some(mut who) = resolve(&d, &principal) else {
         return;
     };
-    d.present.lock().unwrap().insert(conn, who.clone());
-    let _ = d.changed.send(()); // everyone's online list
+    // A guest holding an invite is not online yet: all they get is what the page shows.
+    if let Some(id) = &who.invite {
+        let _ = out.send(invite_offer(&d, id));
+    } else {
+        d.present.lock().unwrap().insert(conn, who.clone());
+        let _ = d.changed.send(()); // everyone's online list
+    }
+    // The sign-in in progress, if any; a new `Join` replaces it.
+    let mut joining: Option<tokio::task::JoinHandle<()>> = None;
     // Subscribed after: a CLI's first reply must not be a list pushed for its own arrival.
     let mut changed = d.changed.subscribe();
     let mut typing = d.typing.subscribe();
@@ -517,13 +543,24 @@ async fn connection(mut socket: WebSocket, d: Daemon, principal: Principal) {
                 Some(Ok(Message::Text(text))) => {
                     // Rights are looked up again for every frame: a kick or role change acts now.
                     let Some(now) = resolve(&d, &principal) else {
-                        let _ = socket.send(Message::Text(kicked().into())).await;
+                        let _ = socket.send(Message::Text(kicked(&principal).into())).await;
                         break;
                     };
                     who = now;
                     let reply = match serde_json::from_str::<ClientMsg>(&text) {
                         Ok(msg) => match check(&d, &who, &msg) {
                             Err(e) => Some(error(e)),
+                            Ok(()) if matches!(msg, ClientMsg::Join) => {
+                                // `check` let only an invite through.
+                                let id = who.invite.clone().unwrap_or_default();
+                                // ponytail: one sign-in per connection, not per daemon; GitHub
+                                // rate-limits the rest.
+                                let flow = tokio::spawn(join(d.clone(), id, out.clone()));
+                                if let Some(old) = joining.replace(flow) {
+                                    old.abort();
+                                }
+                                None
+                            }
                             Ok(()) => {
                                 if let ClientMsg::Subscribe { chat, .. } = &msg {
                                     subscribed.insert(chat.clone());
@@ -544,10 +581,13 @@ async fn connection(mut socket: WebSocket, d: Daemon, principal: Principal) {
                 // Lagged still means "something changed"; Closed can't happen while we run.
                 if !matches!(res, Err(broadcast::error::RecvError::Closed)) {
                     let Some(now) = resolve(&d, &principal) else {
-                        let _ = socket.send(Message::Text(kicked().into())).await;
+                        let _ = socket.send(Message::Text(kicked(&principal).into())).await;
                         break; // kicked: our `forward` tasks end with `out`
                     };
                     who = now;
+                    if who.invite.is_some() {
+                        continue; // nothing to push to a guest
+                    }
                     // Unshared under us (detached, moved): close; the client resubscribes
                     // to what it still may see.
                     if subscribed.iter().any(|c| access(&d, &who, c) == Access::None) {
@@ -576,16 +616,24 @@ async fn connection(mut socket: WebSocket, d: Daemon, principal: Principal) {
             }
         }
     }
+    if let Some(flow) = joining {
+        flow.abort(); // kills its curl too
+    }
     // An editor that went away must not leave its messages stuck.
     for (chat, id) in holds {
         let _ = edit(&d, None, &chat, &id, None);
     }
-    d.present.lock().unwrap().remove(&conn);
-    let _ = d.changed.send(());
+    if d.present.lock().unwrap().remove(&conn).is_some() {
+        let _ = d.changed.send(());
+    }
 }
 
-fn kicked() -> String {
-    serde_json::to_string(&error("you were removed from this machine's shares".into())).unwrap()
+fn kicked(p: &Principal) -> String {
+    let why = match p {
+        Principal::Invite(_) => "this invite expired or was revoked",
+        _ => "you were removed from this machine's shares",
+    };
+    serde_json::to_string(&error(why.into())).unwrap()
 }
 
 /// The principal's name and share right now; `None` once a member was kicked.
@@ -594,7 +642,18 @@ fn resolve(d: &Daemon, p: &Principal) -> Option<Who> {
         Principal::Owner => Some(Who {
             name: d.owner.to_string(),
             share: None,
+            invite: None,
         }),
+        Principal::Invite(id) => {
+            let now = invite::now();
+            (d.invites.lock().unwrap().iter())
+                .any(|i| i.id == *id && i.live(now))
+                .then(|| Who {
+                    name: "guest".into(),
+                    share: None,
+                    invite: Some(id.clone()),
+                })
+        }
         Principal::Member(id) => d
             .members
             .lock()
@@ -604,12 +663,16 @@ fn resolve(d: &Daemon, p: &Principal) -> Option<Who> {
             .map(|m| Who {
                 name: m.member.name.clone(),
                 share: Some(m.member.clone()),
+                invite: None,
             }),
     }
 }
 
 /// What `who` may do in `chat`.
 fn access(d: &Daemon, who: &Who, chat: &str) -> Access {
+    if who.invite.is_some() {
+        return Access::None;
+    }
     let Some(share) = &who.share else {
         return Access::Owner;
     };
@@ -624,6 +687,7 @@ fn access(d: &Daemon, who: &Who, chat: &str) -> Access {
 fn check(d: &Daemon, who: &Who, msg: &ClientMsg) -> Result<(), String> {
     let need = members::need(msg);
     let access = match &need {
+        _ if who.invite.is_some() => Access::Invite,
         Need::Watch(chat) | Need::Drive(chat) => access(d, who, chat),
         _ if who.share.is_none() => Access::Owner,
         _ => Access::None,
@@ -634,6 +698,8 @@ fn check(d: &Daemon, who: &Who, msg: &ClientMsg) -> Result<(), String> {
     Err(match (need, access) {
         // Same as a missing chat, so members can't probe for others' chats.
         (Need::Watch(chat) | Need::Drive(chat), Access::None) => format!("no chat {chat}"),
+        (Need::Join, _) => "only an invite link can sign in".into(),
+        (_, Access::Invite) => "sign in with GitHub first".into(),
         (Need::Drive(_), _) => "watch members can't send or act in this chat".into(),
         _ => "only the owner can do that".into(),
     })
@@ -975,6 +1041,18 @@ fn handle(
         ClientMsg::SetMember { name, role } => {
             Some(set_member(d, &name, role).map_or_else(error, |_| list(d, who)))
         }
+        ClientMsg::CreateInvite { chat, role } => Some(match create_invite(d, chat, role) {
+            Ok((chat, link)) => ServerMsg::InviteCreated { chat, link },
+            Err(e) => error(e),
+        }),
+        ClientMsg::RevokeInvite { chat } => {
+            d.invites.lock().unwrap().retain(|i| i.chat != chat);
+            save_invites(d);
+            let _ = d.changed.send(()); // guests holding one are closed
+            None
+        }
+        // Run by `connection`, which owns the sign-in task.
+        ClientMsg::Join => Some(error("only an invite link can sign in".into())),
         ClientMsg::Interrupt { chat } => interrupt(d, &chat).err().map(error),
         ClientMsg::EditTodo { chat, op } => edit_todo(d, &chat, &op).err().map(error),
     }
@@ -3458,6 +3536,7 @@ fn add_member(
             .workspaces
             .iter()
             .any(|w| w.id == *id),
+        Scope::Chat(id) => d.chats.lock().unwrap().contains_key(id),
     };
     if !exists {
         return Err(format!("no such {scope:?}"));
@@ -3487,14 +3566,18 @@ fn add_member(
 
 /// Change a member's role, or kick them (`None`): their token stops working, their queued
 /// messages are dropped and their connections close (on `changed`).
+// ponytail: `name` keys every row, so a person's several chat shares change or go together;
+// per-share control would need row ids in the protocol.
 fn set_member(d: &Daemon, name: &str, role: Option<Role>) -> Result<(), String> {
     {
         let mut all = d.members.lock().unwrap();
-        let i =
-            (all.iter().position(|m| m.member.name == name)).ok_or(format!("no member {name}"))?;
+        if !all.iter().any(|m| m.member.name == name) {
+            return Err(format!("no member {name}"));
+        }
         match role {
-            Some(role) => all[i].member.role = role,
-            None => drop(all.remove(i)),
+            Some(role) => (all.iter_mut().filter(|m| m.member.name == name))
+                .for_each(|m| m.member.role = role),
+            None => all.retain(|m| m.member.name != name),
         }
         save_members(d.port, &all);
     }
@@ -3520,6 +3603,153 @@ fn set_member(d: &Daemon, name: &str, role: Option<Role>) -> Result<(), String> 
     }
     let _ = d.changed.send(());
     Ok(())
+}
+
+fn invites_path(port: u16) -> PathBuf {
+    state_dir(port).join("invites.json")
+}
+
+fn load_invites(port: u16) -> anyhow::Result<Vec<Invite>> {
+    match std::fs::read_to_string(invites_path(port)) {
+        Ok(t) => serde_json::from_str(&t).context("bad invites.json"),
+        Err(_) => Ok(vec![]),
+    }
+}
+
+fn save_invites(d: &Daemon) {
+    let json = serde_json::to_string_pretty(&*d.invites.lock().unwrap()).expect("serialize");
+    write_atomic(&invites_path(d.port), &json);
+}
+
+/// The machine's name in links: the owner's, without what `#d=` can't hold.
+fn machine_name(owner: &str) -> String {
+    let ok = |c: &char| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_');
+    owner
+        .chars()
+        .map(|c| if ok(&c) { c } else { '-' })
+        .collect()
+}
+
+/// A guest's link: the hosted page over Iroh, else the local web UI. The invite secret rides
+/// in the token slot; `chat=` names what it opens.
+fn invite_url(d: &Daemon, secret: &str, chat: &str) -> String {
+    let machine = machine_name(&d.owner);
+    #[cfg(feature = "iroh")]
+    if d.settings.iroh
+        && let Some(id) = crate::remote::id(d.port)
+    {
+        let relay = d.settings.relay.as_deref();
+        let link = crate::remote::invite(&machine, &id.to_string(), secret, relay);
+        return format!("{link}&chat={machine}/{chat}");
+    }
+    let port = d.port;
+    format!("http://localhost:3000/#d={machine}:{port}:{secret}&chat={machine}/{chat}")
+}
+
+/// A new link for `chat`, valid for a week; returns the chat and the link (the secret is shown
+/// once, only its hash is kept).
+fn create_invite(d: &Daemon, chat: String, role: Role) -> Result<(String, String), String> {
+    if !d.chats.lock().unwrap().contains_key(&chat) {
+        return Err(format!("no chat {chat}"));
+    }
+    let secret = format!("{}{}", invite::PREFIX, random_hex(16));
+    let now = invite::now();
+    {
+        let mut all = d.invites.lock().unwrap();
+        all.retain(|i| i.live(now));
+        all.push(Invite {
+            id: format!("i-{}", random_hex(4)),
+            chat: chat.clone(),
+            role,
+            secret_sha256: members::sha256_hex(&secret),
+            expires: now + invite::TTL,
+        });
+    }
+    save_invites(d);
+    let link = invite_url(d, &secret, &chat);
+    Ok((chat, link))
+}
+
+/// What a guest's page shows before they sign in.
+fn invite_offer(d: &Daemon, id: &str) -> ServerMsg {
+    let found = (d.invites.lock().unwrap().iter())
+        .find(|i| i.id == id)
+        .map(|i| (i.chat.clone(), i.role));
+    let Some((chat, role)) = found else {
+        return error("this invite expired or was revoked".into());
+    };
+    let name = (d.chats.lock().unwrap().get(&chat)).map(|c| c.info.name.clone());
+    ServerMsg::Invite {
+        protocol: crate::proto::PROTOCOL_VERSION,
+        chat_name: name.filter(|n| !n.is_empty()).unwrap_or(chat),
+        role,
+    }
+}
+
+/// A guest's GitHub sign-in: the code to enter, then, once they authorize, their member token.
+async fn join(d: Daemon, id: String, out: mpsc::UnboundedSender<ServerMsg>) {
+    let signed_in = async {
+        let code = invite::device_code().await?;
+        let _ = out.send(ServerMsg::JoinCode {
+            user_code: code.user_code.clone(),
+            verification_uri: code.verification_uri.clone(),
+        });
+        let login = invite::sign_in(&code).await?;
+        join_as(&d, &id, &login)
+    };
+    let _ = out.send(match signed_in.await {
+        Ok((name, token)) => ServerMsg::Joined { token, name },
+        Err(e) => error(e),
+    });
+}
+
+/// Make `login` a member of the invite's chat; returns their name and a new token. A login
+/// that already has a share for this chat gets a fresh token on it, not a second row (the
+/// old token stops working).
+fn join_as(d: &Daemon, id: &str, login: &str) -> Result<(String, String), String> {
+    let found = (d.invites.lock().unwrap().iter())
+        .find(|i| i.id == id && i.live(invite::now()))
+        .cloned();
+    let found = found.ok_or("this invite expired or was revoked")?;
+    members::check_name(login, &d.owner)
+        .map_err(|e| format!("GitHub login {login} can't be a name here: {e}"))?;
+    if !d.chats.lock().unwrap().contains_key(&found.chat) {
+        return Err(format!("no chat {}", found.chat));
+    }
+    let token = random_hex(16);
+    let hash = members::sha256_hex(&token);
+    let mut all = d.members.lock().unwrap();
+    let scope = Scope::Chat(found.chat.clone());
+    let named = |m: &Stored| m.member.name.eq_ignore_ascii_case(login);
+    // A login can't take over a name the owner gave to a project or workspace share.
+    if all
+        .iter()
+        .any(|m| named(m) && !matches!(m.member.scope, Scope::Chat(_)))
+    {
+        return Err(format!("{login} is already a member"));
+    }
+    let name = match all.iter_mut().find(|m| named(m) && m.member.scope == scope) {
+        Some(m) => {
+            m.token_sha256 = hash;
+            m.member.name.clone()
+        }
+        None => {
+            all.push(Stored {
+                id: format!("m-{}", random_hex(4)),
+                member: Member {
+                    name: login.into(),
+                    role: found.role,
+                    scope,
+                },
+                token_sha256: hash,
+            });
+            login.into()
+        }
+    };
+    save_members(d.port, &all);
+    drop(all);
+    let _ = d.changed.send(());
+    Ok((name, token))
 }
 
 fn tree_path(port: u16) -> PathBuf {
@@ -4078,6 +4308,7 @@ mod tests {
             usage: Default::default(),
             pull_requests: Default::default(),
             members: Default::default(),
+            invites: Default::default(),
             owner: Arc::new("rick".into()),
             present: Default::default(),
             typing: broadcast::channel(1).0,
@@ -4182,6 +4413,7 @@ mod tests {
             usage: Default::default(),
             pull_requests: Default::default(),
             members: Default::default(),
+            invites: Default::default(),
             owner: Arc::new("rick".into()),
             present: Default::default(),
             typing: broadcast::channel(1).0,
@@ -4234,6 +4466,7 @@ mod tests {
             usage: Default::default(),
             pull_requests: Default::default(),
             members: Default::default(),
+            invites: Default::default(),
             owner: Arc::new("rick".into()),
             present: Default::default(),
             typing: broadcast::channel(1).0,
@@ -4329,6 +4562,7 @@ mod tests {
             usage: Default::default(),
             pull_requests: Default::default(),
             members: Default::default(),
+            invites: Default::default(),
             owner: Arc::new("rick".into()),
             present: Default::default(),
             typing: broadcast::channel(1).0,
@@ -4453,6 +4687,7 @@ mod tests {
             usage: Default::default(),
             pull_requests: Default::default(),
             members: Default::default(),
+            invites: Default::default(),
             owner: Arc::new("rick".into()),
             present: Default::default(),
             typing: broadcast::channel(1).0,
@@ -4511,6 +4746,7 @@ mod tests {
             usage: Default::default(),
             pull_requests: Default::default(),
             members: Default::default(),
+            invites: Default::default(),
             owner: Arc::new("rick".into()),
             present: Default::default(),
             typing: broadcast::channel(1).0,
@@ -4554,6 +4790,7 @@ mod tests {
             usage: Default::default(),
             pull_requests: Default::default(),
             members: Default::default(),
+            invites: Default::default(),
             owner: Arc::new("rick".into()),
             present: Default::default(),
             typing: broadcast::channel(1).0,
@@ -4631,6 +4868,7 @@ mod tests {
             usage: Default::default(),
             pull_requests: Default::default(),
             members: Default::default(),
+            invites: Default::default(),
             owner: Arc::new("rick".into()),
             present: Default::default(),
             typing: broadcast::channel(1).0,
@@ -4680,6 +4918,7 @@ mod tests {
             usage: Default::default(),
             pull_requests: Default::default(),
             members: Default::default(),
+            invites: Default::default(),
             owner: Arc::new("rick".into()),
             present: Default::default(),
             typing: broadcast::channel(1).0,
@@ -4742,6 +4981,7 @@ mod tests {
             usage: Default::default(),
             pull_requests: Default::default(),
             members: Default::default(),
+            invites: Default::default(),
             owner: Arc::new("rick".into()),
             present: Default::default(),
             typing: broadcast::channel(1).0,
@@ -4852,6 +5092,7 @@ mod tests {
             usage: Default::default(),
             pull_requests: Default::default(),
             members: Default::default(),
+            invites: Default::default(),
             owner: Arc::new("rick".into()),
             present: Default::default(),
             typing: broadcast::channel(1).0,
@@ -5040,6 +5281,7 @@ mod tests {
         Who {
             name: "rick".into(),
             share: None,
+            invite: None,
         }
     }
 
@@ -5062,6 +5304,7 @@ mod tests {
             usage: Default::default(),
             pull_requests: Default::default(),
             members: Default::default(),
+            invites: Default::default(),
             owner: Arc::new("rick".into()),
             present: Default::default(),
             typing: broadcast::channel(1).0,
@@ -5098,6 +5341,7 @@ mod tests {
             Who {
                 name: name.into(),
                 share: m.map(|m| m.member),
+                invite: None,
             }
         };
         let (bob, cy) = (as_member("Bob"), as_member("Cy"));
@@ -5167,10 +5411,150 @@ mod tests {
         set_member(&d, "Cy", None).unwrap();
     }
 
+    /// A daemon with two chats, `c1` and its sub-agent `sub`, and `c2`.
+    fn guest_daemon() -> Daemon {
+        let d = Daemon {
+            chats: Default::default(),
+            tree: Default::default(),
+            token: Default::default(),
+            settings: Default::default(),
+            port: 0,
+            changed: broadcast::channel(16).0,
+            usage: Default::default(),
+            pull_requests: Default::default(),
+            members: Default::default(),
+            invites: Default::default(),
+            owner: Arc::new("rick".into()),
+            present: Default::default(),
+            typing: broadcast::channel(1).0,
+        };
+        for (id, parent) in [("c1", None), ("sub", Some("c1")), ("c2", None)] {
+            let chat = Chat {
+                info: info(id, parent, true),
+                name_request: None,
+                log: vec![],
+                live: broadcast::channel(8).0,
+                wake: Default::default(),
+                gate: Gate::default(),
+                queue: Queue::default(),
+                approvals: HashMap::new(),
+                token: String::new(),
+            };
+            d.chats.lock().unwrap().insert(id.into(), chat);
+        }
+        d
+    }
+
+    #[tokio::test]
+    async fn invites_let_a_guest_sign_in_and_nothing_else() {
+        let d = guest_daemon();
+        assert!(create_invite(&d, "nope".into(), Role::Watch).is_err());
+        let (chat, link) = create_invite(&d, "c1".into(), Role::Drive).unwrap();
+        assert_eq!(chat, "c1");
+        let secret = link.split(':').nth(4).unwrap().split('&').next().unwrap();
+        assert!(
+            secret.starts_with("inv_") && link.ends_with("&chat=rick/c1"),
+            "{link}"
+        );
+        let id = d.invites.lock().unwrap()[0].id.clone();
+        assert_eq!(
+            d.invites.lock().unwrap()[0].secret_sha256,
+            members::sha256_hex(secret)
+        );
+
+        let guest = resolve(&d, &Principal::Invite(id.clone())).unwrap();
+        let send = serde_json::from_str::<ClientMsg>(
+            r#"{"type":"send","chat":"c1","id":"x","text":"hi"}"#,
+        )
+        .unwrap();
+        for msg in [ClientMsg::List, send, ClientMsg::Shutdown] {
+            assert!(check(&d, &guest, &msg).is_err());
+        }
+        assert!(check(&d, &guest, &ClientMsg::Join).is_ok());
+        // Nobody else may: the owner doesn't sign in.
+        assert!(check(&d, &owner(), &ClientMsg::Join).is_err());
+        let ServerMsg::Invite {
+            chat_name, role, ..
+        } = invite_offer(&d, &id)
+        else {
+            panic!()
+        };
+        assert_eq!((chat_name.as_str(), role), ("c1", Role::Drive));
+
+        // Signed in as GitHub's `octocat`: a Chat member with the invite's role.
+        let (name, token) = join_as(&d, &id, "octocat").unwrap();
+        assert_eq!(name, "octocat");
+        let (_, again) = join_as(&d, &id, "Octocat").unwrap();
+        assert_ne!(token, again); // a new token on the same row
+        assert_eq!(d.members.lock().unwrap().len(), 1);
+        let row = d.members.lock().unwrap()[0].clone();
+        assert_eq!(row.member.scope, Scope::Chat("c1".into()));
+        assert_eq!(row.member.role, Role::Drive);
+        assert_eq!(row.token_sha256, members::sha256_hex(&again));
+        // Names the owner can't have, or already gave to a project share, are refused.
+        assert!(join_as(&d, &id, "rick").is_err());
+        assert!(join_as(&d, &id, "faden").is_err());
+        assert!(join_as(&d, &id, &"x".repeat(33)).is_err());
+        add_member_unchecked(&d, "Bob", Scope::Project("p".into()));
+        assert!(join_as(&d, &id, "bob").is_err());
+        // Another chat's link adds a second row under the same name; kick takes both.
+        let (_, link2) = create_invite(&d, "c2".into(), Role::Watch).unwrap();
+        assert!(link2.contains("&chat=rick/c2"));
+        let id2 = d.invites.lock().unwrap()[1].id.clone();
+        join_as(&d, &id2, "octocat").unwrap();
+        let rows = |n: &str| {
+            (d.members.lock().unwrap().iter())
+                .filter(|m| m.member.name == n)
+                .count()
+        };
+        assert_eq!(rows("octocat"), 2);
+        set_member(&d, "octocat", Some(Role::Watch)).unwrap();
+        assert!(
+            d.members
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|m| m.member.role == Role::Watch)
+        );
+        let m = d.members.lock().unwrap()[0].clone();
+        let cat = resolve(&d, &Principal::Member(m.id)).unwrap();
+        assert_eq!(access(&d, &cat, "sub"), Access::Role(Role::Watch));
+        assert_eq!(access(&d, &cat, "c2"), Access::None);
+        set_member(&d, "octocat", None).unwrap();
+        assert_eq!(rows("octocat"), 0);
+
+        // Revoked or expired: the principal is gone, and no sign-in completes.
+        let revoke = ClientMsg::RevokeInvite { chat: "c1".into() };
+        let (out, _rx) = mpsc::unbounded_channel();
+        handle(&d, &owner(), revoke, &out);
+        assert!(resolve(&d, &Principal::Invite(id.clone())).is_none());
+        assert!(join_as(&d, &id, "octocat").is_err());
+        d.invites.lock().unwrap()[0].expires = invite::now() - 1;
+        assert!(resolve(&d, &Principal::Invite(id2.clone())).is_none());
+        assert!(join_as(&d, &id2, "octocat").is_err());
+    }
+
+    /// A share the owner made by hand (no chat check).
+    fn add_member_unchecked(d: &Daemon, name: &str, scope: Scope) {
+        d.members.lock().unwrap().push(Stored {
+            id: format!("m-{name}"),
+            member: Member {
+                name: name.into(),
+                role: Role::Watch,
+                scope,
+            },
+            token_sha256: String::new(),
+        });
+    }
+
     #[test]
     fn gate_checks_token_and_origin() {
         let members = [("m-1".to_string(), members::sha256_hex("b0b"))];
-        let ok = |q, p, o| gate("t0k", &members, q, p, o, &["https://box.ts.net".into()]);
+        let invites = [("i-1".to_string(), members::sha256_hex("inv_abc"))];
+        let ok = |q, p, o| {
+            let allowed = ["https://box.ts.net".into()];
+            gate("t0k", &members, &invites, q, p, o, &allowed)
+        };
         let owner = Ok(Principal::Owner);
         assert_eq!(ok(None, Some("faden, t0k"), None), owner);
         assert_eq!(ok(Some("t0k"), None, None), owner); // old clients
@@ -5193,6 +5577,28 @@ mod tests {
         );
         let suffix = Some("https://box.ts.net.evil.example");
         assert_eq!(ok(None, p, suffix), Err(StatusCode::FORBIDDEN));
+        // `inv_` secrets match invites only, and invites only match `inv_` secrets.
+        assert_eq!(
+            ok(None, Some("faden, inv_abc"), None),
+            Ok(Principal::Invite("i-1".into()))
+        );
+        assert_eq!(
+            ok(None, Some("faden, inv_nope"), None),
+            Err(StatusCode::UNAUTHORIZED)
+        );
+        let as_member = [("m-2".to_string(), members::sha256_hex("inv_abc"))];
+        let tok = gate(
+            "t0k",
+            &as_member,
+            &[],
+            None,
+            Some("faden, inv_abc"),
+            None,
+            &[],
+        );
+        assert_eq!(tok, Err(StatusCode::UNAUTHORIZED));
+        let swapped = gate("t0k", &[], &invites, None, Some("faden, abc"), None, &[]);
+        assert_eq!(swapped, Err(StatusCode::UNAUTHORIZED));
         // A member's token is refused cross-site too.
         let b = Some("faden, b0b");
         assert_eq!(

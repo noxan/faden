@@ -1,5 +1,5 @@
-//! Who may do what: the owner (the human token) and members, each shared on one project or
-//! workspace with one role. Pure, so the role table is easy to test; the daemon asks it on
+//! Who may do what: the owner (the human token) and members, each shared on one project,
+//! workspace or chat with one role. Pure, so the role table is easy to test; the daemon asks it on
 //! every frame. WP5 swaps how a connection becomes a `Principal`, nothing below that.
 
 use crate::proto::{ChatInfo, ClientMsg};
@@ -22,6 +22,8 @@ pub enum Role {
 pub enum Scope {
     Project(String),
     Workspace(String),
+    /// One chat and its sub-agents; what a GitHub-signed-in guest of a share link gets.
+    Chat(String),
 }
 
 /// One share as clients see it.
@@ -48,6 +50,8 @@ pub struct Stored {
 pub enum Principal {
     Owner,
     Member(String),
+    /// Holds an invite link's secret, not yet a member: may only `Join`.
+    Invite(String),
 }
 
 /// What one principal may do in one chat.
@@ -55,6 +59,8 @@ pub enum Principal {
 pub enum Access {
     Owner,
     Role(Role),
+    /// An invite link's holder: nothing but `Join`.
+    Invite,
     /// Not shared with them (or no such chat): answered like a missing chat.
     None,
 }
@@ -67,6 +73,8 @@ pub enum Need<'a> {
     Any,
     Watch(&'a str),
     Drive(&'a str),
+    /// Only an invite principal.
+    Join,
 }
 
 /// Every frame names its need here; a new frame doesn't compile until it does.
@@ -74,6 +82,7 @@ pub fn need(msg: &ClientMsg) -> Need<'_> {
     use ClientMsg::*;
     match msg {
         List | ProjectIcon { .. } => Need::Any,
+        Join => Need::Join,
         Subscribe { chat, .. }
         | History { chat, .. }
         | ReadFile { chat, .. }
@@ -106,19 +115,22 @@ pub fn need(msg: &ClientMsg) -> Need<'_> {
         | ConductorHandoff { .. }
         | SwitchHarness { .. }
         | AddMember { .. }
-        | SetMember { .. } => Need::Owner,
+        | SetMember { .. }
+        | CreateInvite { .. }
+        | RevokeInvite { .. } => Need::Owner,
     }
 }
 
 /// May a principal with `access` (to the chat the need names, if any) send this frame?
 pub fn permit(need: &Need, access: Access) -> bool {
-    matches!(
-        (need, access),
-        (_, Access::Owner)
-            | (Need::Any, _)
-            | (Need::Watch(_), Access::Role(_))
-            | (Need::Drive(_), Access::Role(Role::Drive))
-    )
+    match (need, access) {
+        (Need::Join, a) => a == Access::Invite,
+        (_, Access::Invite) => false,
+        (_, Access::Owner) | (Need::Any, _) => true,
+        (Need::Watch(_), Access::Role(_)) => true,
+        (Need::Drive(_), Access::Role(Role::Drive)) => true,
+        _ => false,
+    }
 }
 
 /// May `who` (None = the owner) hold, edit or drop a queued message by `author`?
@@ -147,8 +159,9 @@ pub fn check_name(name: &str, owner: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Can a member shared on `scope` see `chat`? Its workspace is (in) the scope, or, for a
-/// sub-agent in its own worktree of the same project (or none known), its parent is.
+/// Can a member shared on `scope` see `chat`? Its workspace is (in) the scope (or it is the
+/// scope's chat), or, for a sub-agent in its own worktree of the same project (or none known),
+/// its parent is.
 /// `chats` maps id → (workspace, parent).
 pub fn can_see(
     scope: &Scope,
@@ -162,13 +175,13 @@ pub fn can_see(
         let Some((ws, parent)) = chats.get(cur) else {
             return false;
         };
-        let inside = ws.as_deref().is_some_and(|ws| match scope {
-            Scope::Workspace(id) => ws == id,
-            Scope::Project(id) => tree
-                .workspaces
-                .iter()
-                .any(|w| w.id == ws && w.project == *id),
-        });
+        let inside = match scope {
+            Scope::Chat(id) => cur == id,
+            Scope::Workspace(id) => ws.as_deref() == Some(id.as_str()),
+            Scope::Project(id) => ws
+                .as_deref()
+                .is_some_and(|ws| (tree.workspaces.iter()).any(|w| w.id == ws && w.project == *id)),
+        };
         let project = |ws: &Option<String>| {
             let ws = ws.as_deref()?;
             tree.workspaces
@@ -211,6 +224,7 @@ pub fn cut_tree(tree: &Tree, scope: &Scope, chats: &[ChatInfo]) -> Tree {
             || match scope {
                 Scope::Workspace(id) => w.id == *id,
                 Scope::Project(id) => w.project == *id,
+                Scope::Chat(_) => false, // only the chats' own workspaces
             }
     };
     let workspaces: Vec<_> = tree
@@ -371,6 +385,13 @@ mod tests {
                 false,
                 false,
             ),
+            (
+                r#"{"type":"create_invite","chat":"c","role":"watch"}"#,
+                false,
+                false,
+            ),
+            (r#"{"type":"revoke_invite","chat":"c"}"#, false, false),
+            (r#"{"type":"join"}"#, false, false),
         ];
         // `need` matches exhaustively, so this counts that the table names every frame.
         let mut kinds = std::collections::HashSet::new();
@@ -379,13 +400,16 @@ mod tests {
                 serde_json::from_str(json).unwrap_or_else(|e| panic!("{json}: {e}"));
             kinds.insert(std::mem::discriminant(&msg));
             let n = need(&msg);
-            assert!(permit(&n, Access::Owner), "owner {json}");
+            let join = n == Need::Join;
+            // Only a link's holder signs in; the invite principal may do nothing else.
+            assert_eq!(permit(&n, Access::Invite), join, "invite {json}");
+            assert_eq!(permit(&n, Access::Owner), !join, "owner {json}");
             assert_eq!(permit(&n, Access::Role(Role::Watch)), watch, "watch {json}");
             assert_eq!(permit(&n, Access::Role(Role::Drive)), drive, "drive {json}");
             // A chat not shared with them: nothing but the (filtered) list.
             assert_eq!(permit(&n, Access::None), n == Need::Any, "none {json}");
         }
-        assert_eq!(kinds.len(), 34, "one row per ClientMsg variant");
+        assert_eq!(kinds.len(), 37, "one row per ClientMsg variant");
     }
 
     #[test]
@@ -452,6 +476,23 @@ mod tests {
         assert!(!see(&project, "c3") && !see(&project, "loose") && !see(&project, "gone"));
         assert!(see(&ws, "c1") && see(&ws, "sub"));
         assert!(!see(&ws, "c2") && !see(&ws, "loop"));
+        // A chat share: that chat and its sub-agents, nothing else, not even its neighbours.
+        let chat = Scope::Chat("c1".into());
+        assert!(see(&chat, "c1") && see(&chat, "sub"));
+        assert!(!see(&chat, "c2") && !see(&chat, "c3") && !see(&chat, "loop"));
+        assert!(!see(&chat, "gone") && !see(&Scope::Chat("loose".into()), "c1"));
+        let c1 = ChatInfo {
+            workspace: Some("w1".into()),
+            ..serde_json::from_value(serde_json::json!({
+                "id": "c1", "harness": "claude", "cwd": "/a", "running": false,
+                "permission_mode": "auto"}))
+            .unwrap()
+        };
+        let cut = cut_tree(&tree, &chat, &[c1]);
+        assert_eq!(cut.workspaces.len(), 1); // w1, not w2 of the same project
+        assert_eq!(cut.projects.len(), 1);
+        assert_eq!(cut.repos[0].id, "r1");
+        assert!(cut_tree(&tree, &chat, &[]).workspaces.is_empty());
         let cut = cut_tree(&tree, &ws, &[]);
         assert_eq!(cut.workspaces.len(), 1);
         assert_eq!(cut.projects.len(), 1);

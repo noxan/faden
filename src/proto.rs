@@ -23,7 +23,7 @@ pub struct HarnessSwitch {
 }
 
 /// Bumped when a change would break a hosted web page talking to an older daemon.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 pub const HARNESS_SWITCHES: [HarnessSwitch; 2] = [
     HarnessSwitch {
@@ -341,6 +341,17 @@ pub enum ClientMsg {
         name: String,
         role: Option<Role>,
     },
+    /// Make a share link for one chat; answered with `InviteCreated`.
+    CreateInvite {
+        chat: String,
+        role: Role,
+    },
+    /// Drop every invite link of `chat`; members who already joined stay.
+    RevokeInvite {
+        chat: String,
+    },
+    /// An invite link's holder signs in with GitHub: answered with `JoinCode`, then `Joined`.
+    Join,
     /// Start an archived chat's harness again, resuming its session.
     Unarchive {
         chat: String,
@@ -486,6 +497,28 @@ pub enum ServerMsg {
         /// Link for a remote guest, when Iroh is on.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         link: Option<String>,
+    },
+    /// A new share link for `chat`.
+    InviteCreated {
+        chat: String,
+        link: String,
+    },
+    /// What an invite link offers, sent on connect; the holder gets nothing else until `Joined`.
+    Invite {
+        /// `PROTOCOL_VERSION`: an invite connection never gets `Chats`, which carries it.
+        protocol: u32,
+        chat_name: String,
+        role: Role,
+    },
+    /// Enter `user_code` at `verification_uri` to sign in with GitHub.
+    JoinCode {
+        user_code: String,
+        verification_uri: String,
+    },
+    /// Signed in: the guest's own member token, to reconnect with.
+    Joined {
+        token: String,
+        name: String,
     },
     /// `name` is typing in `chat`; show it for a few seconds.
     Typing {
