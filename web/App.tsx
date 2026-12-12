@@ -171,7 +171,7 @@ function Nav() {
           // A group header with an optional ＋ (hidden in the archived view).
           const head = (cls: string, label: string, title: string, key: string, add?: [string, () => void], project?: any) => (
             <div className={cls} title={title}>
-              <button className="label" aria-expanded={!folded.includes(key)} onClick={() => fold(key)}>
+              <button className="label with-org" aria-expanded={!folded.includes(key)} onClick={() => fold(key)}>
                 <Chevron open={!folded.includes(key)} />{project && <ProjectAvatar m={m} p={project} />}{label}
               </button>
               {add && !archive && (
@@ -957,7 +957,7 @@ function Settings() {
       {machines.map((m) =>
         m.tree.projects.map((p) => (
           <div className="usage" key={m.name + p.id}>
-            <ProjectAvatar m={m} p={p} />{machines.length > 1 && `${m.name}: `}{p.name}{" · "}{githubOf(m, p) ?? "no GitHub remote"}
+            <span className="with-org"><ProjectAvatar m={m} p={p} />{machines.length > 1 && `${m.name}: `}{p.name}</span>{" · "}{githubOf(m, p) ?? "no GitHub remote"}
             {!m.me && (
               <label>
                 {" · "}<input type="checkbox" checked={!p.disabled} disabled={!m.up} onChange={(e) => send(m, { type: "set_project_disabled", project: p.id, disabled: !e.target.checked })} /> Enabled
