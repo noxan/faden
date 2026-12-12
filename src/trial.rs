@@ -206,7 +206,10 @@ mod tests {
         // A branch without commits of its own, nothing uncommitted: not merged.
         g(&m, &["branch", "empty", "trunk"]);
         let ewt = base.join("ewt");
-        g(&m, &["worktree", "add", "-q", ewt.to_str().unwrap(), "empty"]);
+        g(
+            &m,
+            &["worktree", "add", "-q", ewt.to_str().unwrap(), "empty"],
+        );
         let t = try_on(&m, &ewt, "w2", "empty", None).unwrap();
         assert!(!merged(&m, &t, "empty"));
         assert_eq!(undo(&m, &t), Ok(None));
