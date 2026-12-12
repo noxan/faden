@@ -182,7 +182,7 @@ pub struct Settings {
     /// Web UI origins allowed besides localhost, e.g. "https://box.tailnet.ts.net".
     pub allowed_origins: Vec<String>,
     /// Iroh relay URL, e.g. "https://relay.example.com" (no trailing dot: WebKit rejects it).
-    /// Unset: n0's public relays, which n0 calls "for development and testing".
+    /// Unset: n0's EU relay without the dot (`remote::DEFAULT_RELAY`), "for development and testing".
     pub relay: Option<String>,
     /// Serve the API over Iroh too. Off by default: with n0's public relays, the token alone
     /// would guard shell-level access from anywhere.
@@ -249,13 +249,14 @@ pub async fn serve(port: u16, replace: bool, detached: bool) -> anyhow::Result<(
         .with_state(daemon.clone());
     let listener = bind(port, replace).await?;
     // After binding: the old daemon, holding the same Iroh key, is gone. No `/mcp` remotely.
+    // Members may come this way too; a drive member is not sandboxed (see README).
     #[cfg(feature = "iroh")]
     if daemon.settings.iroh {
         crate::remote::listen(
             port,
             daemon.settings.relay.clone(),
             Router::new()
-                .route("/", get(upgrade_owner))
+                .route("/", get(upgrade))
                 .with_state(daemon.clone()),
         );
     }
@@ -421,17 +422,6 @@ async fn upgrade(
         .map(|m| (m.id.clone(), m.token_sha256.clone()))
         .collect();
     upgrade_as(d, auth, headers, ws, hashes)
-}
-
-/// Over Iroh: the owner only. Remote members come with WP5's login and drive sandbox.
-#[cfg(feature = "iroh")]
-async fn upgrade_owner(
-    State(d): State<Daemon>,
-    Query(auth): Query<Auth>,
-    headers: HeaderMap,
-    ws: WebSocketUpgrade,
-) -> Result<Response, StatusCode> {
-    upgrade_as(d, auth, headers, ws, vec![])
 }
 
 fn upgrade_as(
@@ -932,7 +922,10 @@ fn handle(
         }
         ClientMsg::AddMember { name, role, scope } => {
             Some(match add_member(d, name, role, scope) {
-                Ok((name, token)) => ServerMsg::MemberAdded { name, token },
+                Ok((name, token)) => {
+                    let link = invite_link(d, &name, &token);
+                    ServerMsg::MemberAdded { name, token, link }
+                }
                 Err(e) => error(e),
             })
         }
@@ -3292,6 +3285,7 @@ fn list(d: &Daemon, who: &Who) -> ServerMsg {
         chats,
         tree,
         usage,
+        protocol: crate::proto::PROTOCOL_VERSION,
         harness_switches: HARNESS_SWITCHES.to_vec(),
         version: Some(crate::version::current()),
         pull_requests,
@@ -3360,6 +3354,22 @@ fn save_members(port: u16, members: &[Stored]) {
 }
 
 /// Share `scope` with a new member; returns their name and token (kept only as a hash).
+/// The remote link for a new member: `None` unless Iroh is on and the daemon has its key.
+fn invite_link(d: &Daemon, name: &str, token: &str) -> Option<String> {
+    #[cfg(feature = "iroh")]
+    if d.settings.iroh {
+        let id = crate::remote::id(d.port)?;
+        return Some(crate::remote::invite(
+            name,
+            &id.to_string(),
+            token,
+            d.settings.relay.as_deref(),
+        ));
+    }
+    let _ = (d, name, token);
+    None
+}
+
 fn add_member(
     d: &Daemon,
     name: String,

@@ -22,6 +22,9 @@ pub struct HarnessSwitch {
     pub to: Harness,
 }
 
+/// Bumped when a change would break a hosted web page talking to an older daemon.
+pub const PROTOCOL_VERSION: u32 = 1;
+
 pub const HARNESS_SWITCHES: [HarnessSwitch; 2] = [
     HarnessSwitch {
         from: Harness::Claude,
@@ -428,6 +431,9 @@ pub enum ServerMsg {
         chat: String,
     },
     Chats {
+        /// `PROTOCOL_VERSION`, so a hosted page can refuse a daemon too old for it.
+        #[serde(default)]
+        protocol: u32,
         chats: Vec<ChatInfo>,
         /// GitHub lookups for sessions in review, by chat id.
         #[serde(default, skip_serializing_if = "HashMap::is_empty")]
@@ -462,6 +468,9 @@ pub enum ServerMsg {
     MemberAdded {
         name: String,
         token: String,
+        /// Link for a remote guest, when Iroh is on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link: Option<String>,
     },
     /// `name` is typing in `chat`; show it for a few seconds.
     Typing {

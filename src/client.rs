@@ -71,7 +71,10 @@ pub fn open(port: u16) -> anyhow::Result<()> {
         .context("no daemon token: start the daemon with `faden serve`")?;
     let url = format!("http://localhost:3000/#port={port}&token={}", token.trim());
     // ponytail: macOS `open` only, like the rest of the install path
-    let ok = std::process::Command::new("open").arg(url).status()?.success();
+    let ok = std::process::Command::new("open")
+        .arg(url)
+        .status()?
+        .success();
     anyhow::ensure!(ok, "`open` failed");
     Ok(())
 }
@@ -335,11 +338,10 @@ pub async fn member_add(port: u16, name: String, role: Role, scope: Scope) -> an
     conn.send(ClientMsg::AddMember { name, role, scope })
         .await?;
     loop {
-        if let ServerMsg::MemberAdded { name, token } = conn.recv().await? {
+        if let ServerMsg::MemberAdded { name, token, link } = conn.recv().await? {
             let machine = name.replace(' ', "-");
-            out(format_args!(
-                "http://localhost:3000/#d={machine}:{port}:{token}"
-            ));
+            out(link
+                .unwrap_or_else(|| format!("http://localhost:3000/#d={machine}:{port}:{token}")));
             return Ok(());
         }
     }

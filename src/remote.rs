@@ -1,6 +1,7 @@
 //! Reach a daemon from other machines over Iroh: E2E-encrypted QUIC, hole-punched where it can,
 //! through a relay where it can't. The daemon keeps listening on 127.0.0.1 only; Iroh is a second
 //! front door into the same WebSocket router (minus `/mcp`, which is for local harnesses).
+//! Members may use it with their token; a drive member is not sandboxed (see README).
 use anyhow::Context;
 use axum::Router;
 use axum::serve::Listener;
@@ -17,15 +18,36 @@ pub const ALPN: &[u8] = b"faden/0";
 /// instead of after their idle timeout.
 static LISTENING: OnceLock<(tokio::runtime::Handle, Endpoint)> = OnceLock::new();
 
+/// The relay when settings has none: n0's EU relay (`euc1-1`, as in iroh 1.6's defaults) without
+/// the trailing dot of iroh's preset URLs, which WebKit rejects. One relay only: a browser dials
+/// one URL, and relays don't forward between each other, so the daemon must be homed on it.
+// ponytail: n0's public relay, "for development and testing"; ceiling is the self-hosted relay.
+pub const DEFAULT_RELAY: &str = "https://euc1-1.relay.n0.iroh.link";
+
+fn key_path(port: u16) -> PathBuf {
+    crate::daemon::state_dir(port).join("iroh.key")
+}
+
+fn read_key(path: &PathBuf) -> Option<anyhow::Result<SecretKey>> {
+    let bytes = std::fs::read(path).ok()?;
+    Some(
+        <[u8; 32]>::try_from(bytes)
+            .map(|b| SecretKey::from_bytes(&b))
+            .map_err(|_| anyhow::anyhow!("bad {}", path.display())),
+    )
+}
+
+/// This daemon's endpoint id if it has a key; never creates one.
+pub fn id(port: u16) -> Option<EndpointId> {
+    Some(read_key(&key_path(port))?.ok()?.public())
+}
+
 /// The daemon's Iroh identity, one per port: two endpoints with the same key would fight over
 /// the relay.
 fn key(port: u16) -> anyhow::Result<SecretKey> {
-    let path = crate::daemon::state_dir(port).join("iroh.key");
-    if let Ok(bytes) = std::fs::read(&path) {
-        let bytes: [u8; 32] = bytes
-            .try_into()
-            .map_err(|_| anyhow::anyhow!("bad {}", path.display()))?;
-        return Ok(SecretKey::from_bytes(&bytes));
+    let path = key_path(port);
+    if let Some(key) = read_key(&path) {
+        return key;
     }
     let key = SecretKey::generate();
     std::fs::create_dir_all(path.parent().expect("has parent"))?;
@@ -44,23 +66,20 @@ fn write_private(path: &PathBuf, bytes: &[u8]) -> anyhow::Result<()> {
     Ok(f.write_all(bytes)?)
 }
 
-/// `relay` from settings: only that relay, no n0 services. None: n0's public relays and address
-/// lookup by id (n0 calls them "for development and testing"; self-host before sharing).
+/// Only the `relay` from settings (else `DEFAULT_RELAY`), no other n0 services: peers dial by
+/// the id and relay in the ticket or link.
 async fn bind(relay: Option<&str>, key: Option<SecretKey>) -> anyhow::Result<Endpoint> {
     // Keep-alive every 2 s, give up after 6 s: a dead peer shows in seconds, not the default ~30 s.
     let transport = QuicTransportConfig::builder()
         .keep_alive_interval(Duration::from_secs(2))
         .max_idle_timeout(Some(Duration::from_secs(6).try_into()?))
         .build();
-    let mut b = match relay {
-        Some(url) => {
-            let url: RelayUrl = url.parse().with_context(|| format!("bad relay {url}"))?;
-            Endpoint::builder(presets::Minimal).relay_mode(RelayMode::custom([url]))
-        }
-        None => Endpoint::builder(presets::N0),
-    }
-    .transport_config(transport)
-    .alpns(vec![ALPN.to_vec()]);
+    let url = relay.unwrap_or(DEFAULT_RELAY);
+    let url: RelayUrl = url.parse().with_context(|| format!("bad relay {url}"))?;
+    let mut b = Endpoint::builder(presets::Minimal)
+        .relay_mode(RelayMode::custom([url]))
+        .transport_config(transport)
+        .alpns(vec![ALPN.to_vec()]);
     if let Some(key) = key {
         b = b.secret_key(key);
     }
@@ -140,17 +159,34 @@ impl Listener for IrohListener {
 /// What a remote machine needs to dial this daemon: its id and relay. Not a secret; the token is.
 pub fn ticket(port: u16, relay: Option<&str>) -> anyhow::Result<()> {
     let id = key(port)?.public();
-    match relay {
-        Some(r) => println!("{id} --relay {r}"),
-        None => println!("{id}"),
-    }
+    println!("{id} --relay {}", relay.unwrap_or(DEFAULT_RELAY));
     Ok(())
 }
+
+/// A member's link for the hosted web page, which dials over Iroh:
+/// `#d=<name>:iroh:<endpoint id>:<token>:<relay, URI-encoded>`.
+pub fn invite(name: &str, id: &str, token: &str, relay: Option<&str>) -> String {
+    let machine = name.replace(' ', "-");
+    let relay: String = (relay.unwrap_or(DEFAULT_RELAY).bytes())
+        .map(|b| match b {
+            b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' | b'-' | b'.' | b'_' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect();
+    format!("{HOSTED_UI}#d={machine}:iroh:{id}:{token}:{relay}")
+}
+
+/// Where the hosted web page lives.
+// ponytail: fixed to the project's GitHub Pages; make it a setting for a fork.
+const HOSTED_UI: &str = "https://noxan.github.io/faden/";
 
 /// Forward `127.0.0.1:<local>` to a remote daemon, so the web UI and CLI here use it as if it
 /// were local: `faden connect <id> --local 7791`, then `#d=box:7791:<its token>`.
 pub async fn connect(id: String, relay: Option<String>, local: u16) -> anyhow::Result<()> {
     let id: EndpointId = id.parse().context("bad endpoint id")?;
+    let relay = Some(relay.unwrap_or_else(|| DEFAULT_RELAY.into()));
     let mut addr = EndpointAddr::new(id);
     if let Some(r) = &relay {
         addr = addr.with_relay_url(r.parse().with_context(|| format!("bad relay {r}"))?);
@@ -176,5 +212,22 @@ pub async fn connect(id: String, relay: Option<String>, local: u16) -> anyhow::R
                 Err(e) => eprintln!("faden: connect: {e:#}"),
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invite_link_format() {
+        assert_eq!(
+            invite("Bob Lee", "abc123", "tok", None),
+            "https://noxan.github.io/faden/#d=Bob-Lee:iroh:abc123:tok:https%3A%2F%2Feuc1-1.relay.n0.iroh.link"
+        );
+        assert!(
+            invite("a", "i", "t", Some("https://r.example.com:8443/"))
+                .ends_with(":https%3A%2F%2Fr.example.com%3A8443%2F")
+        );
     }
 }

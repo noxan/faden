@@ -64,19 +64,20 @@ stale checkout can show `latest` and an unavailable checkout produces `unknown`.
 Other machines (Iroh, end-to-end encrypted, direct where the network allows, else via a relay).
 Off by default; turn it on with `{"iroh": true}` in `~/.faden/settings.json`. Then on the daemon's machine `faden ticket`; on yours `faden connect <id> [--relay <url>] --local 7791`, then
 open the web UI with `#d=box:7791:<that machine's token>`. The ticket is an address, not a secret;
-the token is. `/mcp` is not reachable this way. Default relays are n0's public ones ("for development
-and testing"); set your own with `{"relay": "https://relay.example.com"}` in `~/.faden/settings.json`
-(no trailing dot: WebKit rejects it). Build without it: `cargo build --no-default-features`.
+the token is. `/mcp` is not reachable this way. The default relay is n0's public EU one,
+`https://euc1-1.relay.n0.iroh.link` ("for development and testing"; no trailing dot, which WebKit
+rejects); set your own with `{"relay": "https://relay.example.com"}` in `~/.faden/settings.json`. Build without it: `cargo build --no-default-features`.
 
 Members (several people, one machine): `faden member add Bob --role drive --project <id>` (or
 `--workspace <id>`; `faden member ls` lists ids) prints Bob's link, `#d=Bob:<port>:<token>`; open it
-in another browser profile. Members see only the chats in that project or workspace. **watch**
+in another browser profile. With Iroh on it prints a link for the hosted page instead,
+`https://noxan.github.io/faden/#d=Bob:iroh:<endpoint id>:<token>:<relay, URI-encoded>`. Members see only the chats in that project or workspace. **watch**
 reads; **drive** also sends, stops turns and answers cards. Members never create, archive or
 rename chats, edit settings or reach `/mcp`. `faden member role Bob watch` and
 `faden member kick Bob` act at once; a kick drops Bob's queued messages. Messages show their
 author, and in a shared chat the agent reads each one as `[Name]: `, everyone's (the owner's
 included; the owner's name is `"name"` in settings.json, else `$USER`). Only the token's hash is
-kept. Over Iroh only the owner's token works. **A drive member can steer an unsandboxed agent
+kept. Members may connect over Iroh. **A drive member can steer an unsandboxed agent
 into anything the agent can do, minting members or reading the owner's token included**: share
 drive only with people you'd hand your shell, until drive shares get a sandbox.
 
