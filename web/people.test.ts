@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mayTouch, presence, scopeLabel, shareScopes } from "./people";
+import { githubUri, inviteTitle, mayTouch, presence, scopeLabel, shareScopes } from "./people";
 
 test("presence names others and fresh typers only", () => {
   const online = [
@@ -31,4 +31,13 @@ test("share scopes list projects, then their worktrees", () => {
   expect(shareScopes(tree).map((x) => x.label)).toEqual(["vera", "vera / riga"]);
   expect(scopeLabel(tree, { workspace: "w1" })).toBe("vera / riga");
   expect(scopeLabel(tree, { project: "gone" })).toBe("project gone");
+  expect(scopeLabel(tree, { chat: "c1" }, [{ id: "c1", name: "Fix login" }])).toBe("chat Fix login");
+  expect(scopeLabel(tree, { chat: "c2" }, [])).toBe("chat c2");
+});
+
+test("invite page text and verification link", () => {
+  expect(inviteTitle("Fix login", "rick", "watch")).toBe("Join Fix login on rick as watch");
+  expect(githubUri("https://github.com/login/device")).toBe("https://github.com/login/device");
+  expect(githubUri("https://evil.example/login/device")).toBe("https://github.com/login/device");
+  expect(githubUri("javascript:alert(1)")).toBe("https://github.com/login/device");
 });

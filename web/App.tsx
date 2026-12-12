@@ -8,7 +8,8 @@ import { slash, suggest, type Suggestion } from "./slash";
 import { away, CHAT_STATUSES, type ChatStatus, avatar, effectiveStatus, nextSteps, onMain, sidebar, tryActions } from "./sidebar";
 import { lineClass, statText } from "./diff";
 import { type Ev, type Machine, type Usage, PAGE, closeDiff, closePreview, editOutbox, getVersion, isOpen, machines, open, outbox, post, previewFile, projectIcon, restore, s, send, showDiff, showSettings, subscribe, typing } from "./store";
-import { mayTouch, presence, scopeLabel, shareScopes } from "./people";
+import { githubUri, inviteTitle, mayTouch, presence, scopeLabel, shareScopes } from "./people";
+import { isInvite } from "./machine";
 import { versionStatus } from "./version";
 
 // Only components here, so Fast Refresh swaps edits in place and keeps their state.
@@ -509,6 +510,71 @@ function People() {
   return line ? <div id="people">{line}</div> : null;
 }
 
+// Owner: a share link for the open chat, for a watcher or a driver; guests sign in with GitHub.
+function Share() {
+  const c = s.current;
+  const [shown, setShown] = useState(false);
+  const [role, setRole] = useState("watch");
+  const [copied, setCopied] = useState(false);
+  if (!c || c.m.me) return null;
+  const { m, id } = c;
+  const link = m.links[id];
+  return (
+    <div id="share">
+      <button onClick={() => setShown(!shown)}>Share</button>
+      {shown && (
+        <>
+          <select value={role} onChange={(e) => setRole(e.target.value)} title="watch reads; drive also sends and answers cards">
+            <option value="watch">watch</option>
+            <option value="drive">drive</option>
+          </select>
+          <button disabled={!m.up} onClick={() => (setCopied(false), send(m, { type: "create_invite", chat: id, role }))}>New link</button>
+          {link && (
+            <>
+              <input readOnly value={link} onFocus={(e) => e.target.select()} />
+              <button onClick={() => navigator.clipboard.writeText(link).then(() => setCopied(true))}>{copied ? "Copied" : "Copy"}</button>
+              <button disabled={!m.up} onClick={() => (delete m.links[id], send(m, { type: "revoke_invite", chat: id }))}>Revoke</button>
+            </>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+// A guest's page: what the link offers, then GitHub's device code to enter.
+function Join({ m }: { m: Machine }) {
+  const [copied, setCopied] = useState(false);
+  const { invite, join } = m;
+  return (
+    <div id="join">
+      {m.refused ? (
+        <h2>{m.refused}</h2>
+      ) : !invite ? (
+        <h2>{m.up ? "Opening invite…" : `Connecting to ${m.name}…`}</h2>
+      ) : (
+        <>
+          <h2>{inviteTitle(invite.chat_name, m.name, invite.role)}</h2>
+          {join ? (
+            <>
+              <p>Enter this code on GitHub:</p>
+              <div className="code">{join.user_code}</div>
+              <p>
+                <a href={githubUri(join.verification_uri)} target="_blank" rel="noopener noreferrer">Open GitHub</a>{" "}
+                <button onClick={() => navigator.clipboard.writeText(join.user_code).then(() => setCopied(true))}>{copied ? "Copied" : "Copy code"}</button>
+              </p>
+              <p>Waiting for you to authorize…</p>
+            </>
+          ) : (
+            <button disabled={!m.up} onClick={() => send(m, { type: "join" })}>Sign in with GitHub</button>
+          )}
+        </>
+      )}
+      {s.notes.map((n, i) => <div key={i} className={n.cls}>{n.text}</div>)}
+    </div>
+  );
+}
+
 // Tool calls stay collapsed; <details> keeps its open state while the run grows.
 function Tools({ evs }: { evs: Ev[] }) {
   const names = evs.filter((e) => e.type === "tool_started").map((e) => e.name);
@@ -990,13 +1056,13 @@ function Members({ m }: { m: Machine }) {
   return (
     <>
       {m.members.map((x) => (
-        <div className="usage" key={x.name}>
-          {`${machines.length > 1 ? `${m.name} · ` : ""}${x.name} · ${scopeLabel(m.tree, x.scope)} · `}
+        <div className="usage" key={x.name + JSON.stringify(x.scope)}>
+          {`${machines.length > 1 ? `${m.name} · ` : ""}${x.name} · ${scopeLabel(m.tree, x.scope, m.list)} · `}
           <select value={x.role} disabled={!m.up} onChange={(e) => send(m, { type: "set_member", name: x.name, role: e.target.value })}>
             <option value="watch">watch</option>
             <option value="drive">drive</option>
           </select>{" "}
-          <button disabled={!m.up} onClick={() => confirm(`Remove ${x.name}? Their link stops working.`) && send(m, { type: "set_member", name: x.name, role: null })}>
+          <button disabled={!m.up} onClick={() => confirm(`Remove ${x.name}? Their link stops working${m.members.filter((y) => y.name === x.name).length > 1 ? ", in every chat they joined" : ""}.`) && send(m, { type: "set_member", name: x.name, role: null })}>
             Remove
           </button>
         </div>
@@ -1293,6 +1359,8 @@ export function App() {
     addEventListener("keydown", key);
     return () => removeEventListener("keydown", key);
   }, []);
+  const guest = machines.find((m) => isInvite(m.token));
+  if (guest) return <Join m={guest} />;
   return (
     <>
       <nav ref={nav}>
@@ -1308,6 +1376,7 @@ export function App() {
             <Board />
             <Log />
             <People />
+            <Share key={s.current?.id} />
             <Compose />
           </>
         )}

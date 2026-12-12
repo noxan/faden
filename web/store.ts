@@ -6,7 +6,7 @@ import type { HarnessSwitch } from "./handoff";
 import type { DaemonVersion } from "./version";
 import type { DiffStat, DiffView } from "./diff";
 import { TYPING_MS, type Me, type Present } from "./people";
-import { parseSpecs, protocolProblem } from "./machine";
+import { isInvite, parseSpecs, protocolProblem, swapToken } from "./machine";
 import { IrohWS } from "./iroh-ws";
 
 export type Ev = { type: string; [k: string]: any };
@@ -34,6 +34,9 @@ export type Machine = {
   owner: string; // the owner's name
   members: { name: string; role: string; scope: Record<string, string> }[]; // owner only
   online: Present[];
+  invite: { chat_name: string; role: string } | null; // a guest's link: what it offers, until they sign in
+  join: { user_code: string; verification_uri: string } | null; // the GitHub code to enter
+  links: Record<string, string>; // chat id → share link just made (owner)
   typing: Record<string, Record<string, number>>; // chat → name → when last seen typing
   // chat id → { first: seq of evs[0], evs }; older pages load on demand
   chats: Record<string, Chat>;
@@ -52,7 +55,7 @@ type DiffPanel = { machine: Machine; chat: string; id: string; file?: string; re
 const params = new URLSearchParams(location.hash.slice(1));
 const spec = params.get("d") ?? `local:${params.get("port") ?? 7777}:${params.get("token")}`;
 export const machines: Machine[] = parseSpecs(spec).map(({ name, port, token, iroh }) => {
-  return { name, port, token, iroh, refused: null, ws: null, up: false, list: [], usage: [], pullRequests: {}, diffs: {}, icons: {}, version: null, outdated: false, harnessSwitches: [], tree: { projects: [], workspaces: [] }, chats: {}, me: null, owner: "", members: [], online: [], typing: {} };
+  return { name, port, token, iroh, refused: null, ws: null, up: false, list: [], usage: [], pullRequests: {}, diffs: {}, icons: {}, version: null, outdated: false, harnessSwitches: [], tree: { projects: [], workspaces: [] }, chats: {}, me: null, owner: "", members: [], online: [], invite: null, join: null, links: {}, typing: {} };
 });
 export const PAGE = 100;
 
@@ -208,6 +211,7 @@ function connect(m: Machine) {
     m.up = true;
     m.outdated = false; // maybe a new build
     m.chats = {}; // a new daemon numbers events anew
+    if (isInvite(m.token)) return bump(); // a guest may only sign in
     send(m, { type: "list" });
     flush(m);
     const [name, id] = (params.get("chat") ?? "").split("/");
@@ -244,6 +248,26 @@ function onMessage(m: Machine, msg: any) {
     m.icons[msg.project] = msg.icon;
     bump();
     return;
+  }
+  if (msg.type === "invite") {
+    const problem = protocolProblem(m.name, msg.protocol, !!m.iroh);
+    if (problem) (m.refused = problem), line("error", problem), m.ws?.close();
+    else m.invite = { chat_name: msg.chat_name, role: msg.role };
+  }
+  if (msg.type === "join_code") m.join = { user_code: msg.user_code, verification_uri: msg.verification_uri };
+  if (msg.type === "joined") {
+    // Trade the invite secret in the URL for the member token, and reconnect as the member.
+    const secret = m.token;
+    m.token = msg.token;
+    m.invite = m.join = null;
+    params.set("d", swapToken(params.get("d") ?? "", secret, msg.token));
+    history.replaceState(null, "", `#${params}`);
+    m.ws?.close(); // reconnects with the new token
+  }
+  if (msg.type === "invite_created") m.links[msg.chat] = msg.link;
+  if (msg.type === "error" && m.invite) {
+    m.join = null; // sign in again
+    if (/expired or was revoked/.test(msg.message)) m.refused = msg.message;
   }
   if (msg.type === "chats") {
     const problem = protocolProblem(m.name, msg.protocol, !!m.iroh);

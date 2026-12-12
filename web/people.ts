@@ -33,8 +33,15 @@ export function shareScopes(tree: Tree): ShareScope[] {
   ]);
 }
 
-// "vera" or "vera / riga" for a member's scope; the bare id if it's gone.
-export function scopeLabel(tree: Tree, scope: Record<string, string>): string {
+// "Join Fix login on rick as watch" on a guest's page.
+export const inviteTitle = (chat: string, machine: string, role: string) => `Join ${chat} on ${machine} as ${role}`;
+
+// The verification page to open: GitHub's, whatever the daemon sent.
+export const githubUri = (uri: string) => (uri.startsWith("https://github.com/") ? uri : "https://github.com/login/device");
+
+// "vera" or "vera / riga" for a member's scope, "chat Fix login" for a chat share; the bare id if it's gone.
+export function scopeLabel(tree: Tree, scope: Record<string, string>, chats: { id: string; name?: string }[] = []): string {
   const [kind, id] = Object.entries(scope)[0] ?? ["", ""];
+  if (kind === "chat") return `chat ${chats.find((c) => c.id === id)?.name || id}`;
   return shareScopes(tree).find((x) => x.kind === kind && x.id === id)?.label ?? `${kind} ${id}`;
 }

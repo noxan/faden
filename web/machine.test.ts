@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { PROTOCOL, parseSpec, parseSpecs, protocolProblem } from "./machine";
+import { PROTOCOL, isInvite, parseSpec, parseSpecs, protocolProblem, swapToken } from "./machine";
 
 test("local spec", () => {
   expect(parseSpec("box:7777:tok")).toEqual({ name: "box", port: "7777", token: "tok", iroh: null });
@@ -21,6 +21,19 @@ test("link survives URLSearchParams", () => {
   const [a, b] = parseSpecs(d);
   expect(a.iroh).toBeNull();
   expect(b.iroh).toEqual({ id: "id", relay: "https://relay.example.com:8443/" });
+});
+
+test("an invite secret is swapped for the member token, link intact", () => {
+  const relay = encodeURIComponent("https://relay.example.com/");
+  const hash = `d=rick:iroh:id:inv_ab12:${relay}&chat=rick/c1`;
+  const params = new URLSearchParams(hash);
+  const [spec] = parseSpecs(params.get("d")!);
+  expect(isInvite(spec.token)).toBe(true);
+  expect(isInvite("ab12")).toBe(false);
+  params.set("d", swapToken(params.get("d")!, "inv_ab12", "m0k"));
+  const [back] = parseSpecs(new URLSearchParams(`${params}`).get("d")!);
+  expect(back).toEqual({ name: "rick", port: "", token: "m0k", iroh: { id: "id", relay: "https://relay.example.com/" } });
+  expect(new URLSearchParams(`${params}`).get("chat")).toBe("rick/c1");
 });
 
 test("protocol gate", () => {

@@ -1,7 +1,7 @@
 // Machine specs from the URL hash, and the protocol gate. Pure, so tests can import it.
 
 // The wire protocol this page speaks. A daemon's `chats` message carries its own `protocol`.
-export const PROTOCOL = 1;
+export const PROTOCOL = 2;
 
 export type Spec = { name: string; port: string; token: string; iroh: { id: string; relay: string } | null };
 
@@ -22,6 +22,12 @@ function decode(s: string) {
     return s;
   }
 }
+
+// A guest's link carries an invite secret where a member's carries a token.
+export const isInvite = (token: string) => token.startsWith("inv_");
+
+// The `d=` value with an invite secret replaced by the member token it was traded for.
+export const swapToken = (spec: string, secret: string, token: string) => spec.replace(secret, token);
 
 export const parseSpecs = (spec: string) => spec.split(",").map(parseSpec);
 
