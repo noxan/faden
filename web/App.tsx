@@ -6,7 +6,8 @@ import { group } from "./group";
 import { harnessName, switchActions, switchTargets } from "./handoff";
 import { slash, suggest, type Suggestion } from "./slash";
 import { away, CHAT_STATUSES, type ChatStatus, effectiveStatus, nextSteps, onMain, sidebar, tryActions } from "./sidebar";
-import { type Ev, type Machine, type Usage, PAGE, closePreview, editOutbox, getVersion, isOpen, machines, open, outbox, post, previewFile, restore, s, send, showSettings, subscribe, typing } from "./store";
+import { lineClass, statText } from "./diff";
+import { type Ev, type Machine, type Usage, PAGE, closeDiff, closePreview, editOutbox, getVersion, isOpen, machines, open, outbox, post, previewFile, restore, s, send, showDiff, showSettings, subscribe, typing } from "./store";
 import { mayTouch, presence, scopeLabel, shareScopes } from "./people";
 import { versionStatus } from "./version";
 
@@ -134,6 +135,9 @@ function Nav() {
                   </span>
                   {review && <a className="chat-pr" href={review.url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>{`PR #${review.number} · ${PR_STATUS[review.status]}`}</a>}
                 </span>
+                {showDiffStats() && statText(m.diffs[c.id]) && (
+                  <button className="diffstat" title="Show the diff" onClick={(e) => (e.stopPropagation(), showDiff(m, c.id))}>{statText(m.diffs[c.id])}</button>
+                )}
                 {!c.archived && m.tree.workspaces.some((x: any) => x.id === c.workspace && !x.branch) && <span className="tried" title="Runs in the main checkout, not its own worktree: edits land directly in your repo">no worktree</span>}
                 {c.workspace && onMain(m.tree, c.workspace) && <span className="tried" title="Tried on main: the main checkout shows this chat's worktree">on main</span>}
                 <button
@@ -785,6 +789,31 @@ function FilePreview({ preview }: { preview: NonNullable<typeof s.preview> }) {
   );
 }
 
+function DiffPanel({ panel }: { panel: NonNullable<typeof s.diff> }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => { dialog.current?.showModal(); }, []);
+  const view = panel.result && "Ok" in panel.result ? panel.result.Ok : null;
+  const error = panel.result && "Err" in panel.result ? panel.result.Err : null;
+  return (
+    <dialog className="file-preview diff" ref={dialog} onClose={closeDiff} aria-labelledby="diff-title">
+      <header>
+        <h2 id="diff-title">Changes</h2>
+        <button type="button" onClick={() => dialog.current?.close()} autoFocus>Close</button>
+      </header>
+      {error && <p className="error" role="alert">{error}</p>}
+      {!panel.result && <p role="status">Loading diff…</p>}
+      {view?.files.length === 0 && <p>No changes.</p>}
+      {view?.files.map((f) => (
+        <button key={f.path} className={`diff-file${f.path === panel.file ? " on" : ""}`} onClick={() => showDiff(panel.machine, panel.chat, f.path)}>
+          <span>{f.path}</span> <span className="add">+{f.added}</span> <span className="del">−{f.removed}</span>
+        </button>
+      ))}
+      {view?.patch != null && <pre>{view.patch.split("\n").map((l, i) => <div key={i} className={lineClass(l)}>{l || " "}</div>)}</pre>}
+      {view?.truncated && <p>Truncated at 2000 lines.</p>}
+    </dialog>
+  );
+}
+
 // Machines have different projects, so each remembers its own pick.
 const projKey = (i: number) => `faden.project.${machines[i].name}`;
 
@@ -843,10 +872,14 @@ setEmojis(localStorage.getItem("faden.emoji") === "on");
 // The project's GitHub page, from its repo's origin remote.
 const githubOf = (m: Machine, p: any): string | undefined => m.tree.repos?.find((r: any) => p.repos.includes(r.id))?.github;
 
+// ponytail: read on each render; the Settings toggle bumps the store so rows redraw.
+const showDiffStats = () => localStorage.getItem("faden.diff") !== "off";
+
 function Settings() {
   const [machine, setMachine] = useState(0);
   const [font, setFont] = useState(localStorage.getItem("faden.font") ?? "");
   const [emojis, setEmojisShown] = useState(localStorage.getItem("faden.emoji") === "on");
+  const [diffStats, setDiffStats] = useState(showDiffStats());
   const [path, setPath] = useState("~/workspace/");
   useEffect(() => {
     machines.filter((m) => m.up).forEach((m) => send(m, { type: "list" }));
@@ -880,6 +913,17 @@ function Settings() {
           }}
         />{" "}
         Show agent emojis
+      </label>
+      <label>
+        <input
+          type="checkbox"
+          checked={diffStats}
+          onChange={(e) => {
+            localStorage.setItem("faden.diff", e.target.checked ? "on" : "off");
+            setDiffStats(e.target.checked);
+          }}
+        />{" "}
+        Show lines changed
       </label>
       <form onSubmit={submit}>
         {machines.length > 1 && (
@@ -1244,6 +1288,7 @@ export function App() {
           </>
         )}
       </main>
+      {s.diff && <DiffPanel key={s.diff.chat} panel={s.diff} />}
       {s.preview && <FilePreview key={s.preview.id} preview={s.preview} />}
     </>
   );

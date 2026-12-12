@@ -4,6 +4,7 @@
 import type { Tree } from "./sidebar";
 import type { HarnessSwitch } from "./handoff";
 import type { DaemonVersion } from "./version";
+import type { DiffStat, DiffView } from "./diff";
 import { TYPING_MS, type Me, type Present } from "./people";
 
 export type Ev = { type: string; [k: string]: any };
@@ -22,6 +23,7 @@ export type Machine = {
   outdated: boolean; // the daemon rejected a message type newer than its build
   harnessSwitches: HarnessSwitch[];
   pullRequests: Record<string, PullRequestLookup>;
+  diffs: Record<string, DiffStat>; // chat id → lines changed
   tree: Tree; // repos' projects and workspaces, to group `list` by
   me: Me; // who this connection is; null = the owner
   owner: string; // the owner's name
@@ -39,12 +41,14 @@ type Preview = {
   result?: { Ok: { name: string; data: string } } | { Err: string };
 };
 
+type DiffPanel = { machine: Machine; chat: string; id: string; file?: string; result?: { Ok: DiffView } | { Err: string } };
+
 // One connection per machine's daemon; each daemon only knows its own chats.
 const params = new URLSearchParams(location.hash.slice(1));
 const spec = params.get("d") ?? `local:${params.get("port") ?? 7777}:${params.get("token")}`;
 export const machines: Machine[] = spec.split(",").map((entry) => {
   const [name, port, token] = entry.split(":");
-  return { name, port, token, ws: null, up: false, list: [], usage: [], pullRequests: {}, version: null, outdated: false, harnessSwitches: [], tree: { projects: [], workspaces: [] }, chats: {}, me: null, owner: "", members: [], online: [], typing: {} };
+  return { name, port, token, ws: null, up: false, list: [], usage: [], pullRequests: {}, diffs: {}, version: null, outdated: false, harnessSwitches: [], tree: { projects: [], workspaces: [] }, chats: {}, me: null, owner: "", members: [], online: [], typing: {} };
 });
 export const PAGE = 100;
 
@@ -53,6 +57,7 @@ export const s = {
   notes: [] as { cls: string; text: string }[], // error lines, dropped when another chat opens
   settings: false, // the settings page shows in place of the chat; opening a chat leaves it
   preview: null as Preview | null,
+  diff: null as DiffPanel | null, // the diff panel of one chat
 };
 export function showSettings() {
   closePreview();
@@ -105,6 +110,17 @@ export function previewFile(path: string) {
   if (m.ws?.readyState !== WebSocket.OPEN) return finishPreview(preview, { Err: `${m.name} is offline` });
   previewTimer = setTimeout(() => finishPreview(preview, { Err: "The daemon did not return a file" }), 30_000);
   send(m, { type: "read_file", chat, id: preview.id, path });
+  bump();
+}
+
+// Ask for a chat's changed files, and `file`'s diff. The daemon also refreshes the sidebar's counts.
+export function showDiff(m: Machine, chat: string, file?: string) {
+  s.diff = { machine: m, chat, id: crypto.randomUUID(), file };
+  send(m, { type: "diff", chat, id: s.diff.id, file });
+  bump();
+}
+export function closeDiff() {
+  s.diff = null;
   bump();
 }
 
@@ -202,12 +218,18 @@ function onMessage(m: Machine, msg: any) {
     if (s.preview?.machine === m && s.preview.id === msg.id && !s.preview.result) finishPreview(s.preview, msg.result);
     return;
   }
+  if (msg.type === "diff") {
+    if (s.diff && s.diff.id === msg.id) s.diff.result = msg.result;
+    bump();
+    return;
+  }
   if (msg.type === "chats") {
     m.list = msg.chats;
     m.usage = msg.usage ?? [];
     m.version = msg.version ?? null;
     m.harnessSwitches = msg.harness_switches ?? [];
     m.pullRequests = msg.pull_requests ?? {};
+    m.diffs = msg.diffs ?? {};
     m.tree = { repos: msg.repos ?? [], projects: msg.projects ?? [], workspaces: msg.workspaces ?? [] };
     m.me = msg.me ?? null;
     m.owner = msg.owner ?? "";

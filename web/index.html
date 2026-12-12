@@ -139,6 +139,14 @@
   .file-preview h2 { flex: 1; min-width: 0; margin: 0; font-size: 16px; overflow-wrap: anywhere; }
   .preview-path { color: light-dark(#666, #aaa); overflow-wrap: anywhere; }
   .file-preview img { display: block; max-width: 100%; max-height: 70vh; object-fit: contain; }
+  nav .diffstat { flex-shrink: 0; margin-left: 6px; padding: 0; border: 0; background: none; font: inherit; font-size: 11px; color: #999; cursor: pointer; }
+  .diff-file { display: flex; gap: 8px; width: 100%; padding: 2px 4px; border: 0; background: none; font: inherit; text-align: left; cursor: pointer; }
+  .diff-file span:first-child { flex: 1; overflow-wrap: anywhere; }
+  .diff-file.on { background: light-dark(#eee, #333); }
+  .file-preview.diff pre { font-size: 12px; overflow: auto; max-height: 55vh; white-space: pre; }
+  .diff .add { color: light-dark(#1a7f37, #56d364); }
+  .diff .del { color: light-dark(#cf222e, #ff7b72); }
+  .diff .hunk { color: light-dark(#6740a0, #b49be0); }
   .file-preview pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 </style>
 <div id="root" style="display: contents"></div>
