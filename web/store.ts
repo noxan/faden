@@ -6,6 +6,8 @@ import type { HarnessSwitch } from "./handoff";
 import type { DaemonVersion } from "./version";
 import type { DiffStat, DiffView } from "./diff";
 import { TYPING_MS, type Me, type Present } from "./people";
+import { parseSpecs, protocolProblem } from "./machine";
+import { IrohWS } from "./iroh-ws";
 
 export type Ev = { type: string; [k: string]: any };
 type Chat = { first: number | null; evs: Ev[] };
@@ -17,7 +19,9 @@ export type PullRequestLookup =
   | { result: "missing" | "unavailable" };
 export type Machine = {
   name: string; port: string; token: string;
-  ws: WebSocket | null; up: boolean; list: any[];
+  iroh: { id: string; relay: string } | null; // a remote daemon, reached over Iroh instead of localhost
+  refused: string | null; // why this page will not talk to the daemon (protocol mismatch)
+  ws: WebSocket | IrohWS | null; up: boolean; list: any[];
   usage: Usage[]; // latest rate-limit windows per harness
   version: DaemonVersion | null;
   outdated: boolean; // the daemon rejected a message type newer than its build
@@ -46,9 +50,8 @@ type DiffPanel = { machine: Machine; chat: string; id: string; file?: string; re
 // One connection per machine's daemon; each daemon only knows its own chats.
 const params = new URLSearchParams(location.hash.slice(1));
 const spec = params.get("d") ?? `local:${params.get("port") ?? 7777}:${params.get("token")}`;
-export const machines: Machine[] = spec.split(",").map((entry) => {
-  const [name, port, token] = entry.split(":");
-  return { name, port, token, ws: null, up: false, list: [], usage: [], pullRequests: {}, diffs: {}, version: null, outdated: false, harnessSwitches: [], tree: { projects: [], workspaces: [] }, chats: {}, me: null, owner: "", members: [], online: [], typing: {} };
+export const machines: Machine[] = parseSpecs(spec).map(({ name, port, token, iroh }) => {
+  return { name, port, token, iroh, refused: null, ws: null, up: false, list: [], usage: [], pullRequests: {}, diffs: {}, version: null, outdated: false, harnessSwitches: [], tree: { projects: [], workspaces: [] }, chats: {}, me: null, owner: "", members: [], online: [], typing: {} };
 });
 export const PAGE = 100;
 
@@ -186,7 +189,10 @@ let alive = true;
 // Reconnect forever: a restarted daemon brings its chats back under the same ids.
 function connect(m: Machine) {
   // The token rides as a subprotocol, not in the URL, which proxies and history keep.
-  m.ws = new WebSocket(`ws://127.0.0.1:${m.port}/`, ["faden", m.token]);
+  // Remote machines go over Iroh, whose wasm loads only now; local ones stay on plain WebSocket.
+  m.ws = m.iroh
+    ? new IrohWS(m.iroh.id, m.iroh.relay, ["faden", m.token])
+    : new WebSocket(`ws://127.0.0.1:${m.port}/`, ["faden", m.token]);
   m.ws.onopen = () => {
     m.up = true;
     m.outdated = false; // maybe a new build
@@ -202,9 +208,9 @@ function connect(m: Machine) {
     m.up = false;
     if (s.preview?.machine === m && !s.preview.result) finishPreview(s.preview, { Err: `${m.name} went offline` });
     bump();
-    if (alive) setTimeout(() => alive && connect(m), 1000);
+    if (alive && !m.refused) setTimeout(() => alive && connect(m), 1000);
   };
-  m.ws.onmessage = ({ data }) => onMessage(m, JSON.parse(data));
+  m.ws.onmessage = ({ data }: { data: any }) => onMessage(m, JSON.parse(data));
 }
 machines.forEach(connect);
 import.meta.hot.dispose(() => {
@@ -224,6 +230,13 @@ function onMessage(m: Machine, msg: any) {
     return;
   }
   if (msg.type === "chats") {
+    const problem = protocolProblem(m.name, msg.protocol);
+    if (problem) {
+      m.refused = problem;
+      line("error", problem);
+      m.ws?.close();
+      return;
+    }
     m.list = msg.chats;
     m.usage = msg.usage ?? [];
     m.version = msg.version ?? null;
