@@ -1235,7 +1235,7 @@ function Compose() {
   }
   // Next steps show once the agent is idle in its own worktree; the agent does the git work.
   const branch = current && info && !info.busy && !info.waiting && current.m.tree.workspaces.find((w: any) => w.id === info.workspace)?.branch;
-  const steps = branch ? nextSteps(current.m.pullRequests[current.id]) : [];
+  const steps = branch ? nextSteps(current.m.pullRequests[current.id], current.m.diffs[current.id]) : [];
   return (
     <>
       {steps.length > 0 && (

@@ -80,6 +80,10 @@ test("next steps: merge or open a PR, merge an open PR, nothing once it's merged
   expect(nextSteps({ result: "missing" }).map((s) => s.label)).toEqual(["Merge", "Open PR"]);
   expect(nextSteps({ result: "found", number: 7, status: "approved" }).map((s) => s.label)).toEqual(["Merge PR #7"]);
   expect(nextSteps({ result: "found", number: 7, status: "merged" })).toEqual([]);
+  // Nothing on the branch: nothing to merge or open; an open PR still shows.
+  expect(nextSteps({ result: "missing" }, { added: 0, removed: 0 })).toEqual([]);
+  expect(nextSteps({ result: "missing" }, { added: 3, removed: 0 }).map((s) => s.label)).toEqual(["Merge", "Open PR"]);
+  expect(nextSteps({ result: "found", number: 7, status: "open" }, { added: 0, removed: 0 }).map((s) => s.label)).toEqual(["Merge PR #7"]);
 });
 
 test("disabled projects leave the live list but keep their chats", () => {
